@@ -9,7 +9,7 @@
 # the UI, 3 environment problem.
 #
 # Everything runs out of a temp directory with isolated paths; the production
-# app (~/Applications/Magpie-WebUI-Tunnel.app) and its daemon are never touched.
+# app (~/Applications/WebUI-Tunnel.app) and its daemon are never touched.
 #
 # Usage:
 #   Tests/manual-ui/ui_acceptance.sh [--app <bundle>] [--window config|logs|both]
@@ -18,7 +18,7 @@ set -u
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
-APP="${REPO}/dist/Magpie-WebUI-Tunnel.app"
+APP="${REPO}/dist/WebUI-Tunnel.app"
 WANT="both"
 KEEP=0
 CONTROL=0
@@ -42,7 +42,7 @@ say() { echo "$@" >&2; }
 fail_env() { echo "ENV: $*" >&2; exit 3; }
 
 [ -d "$APP" ] || fail_env "app bundle not found: $APP"
-BIN="$APP/Contents/MacOS/MagpieTunnelStatus"
+BIN="$APP/Contents/MacOS/WebUITunnelStatus"
 [ -x "$BIN" ] || fail_env "executable not found: $BIN"
 
 command -v jq >/dev/null || fail_env "jq is required (brew install jq)"
@@ -114,7 +114,7 @@ cp -R "$APP" "$RUN/App.app"
 /usr/libexec/PlistBuddy -c "Set :CFBundleName Magpie-UIAcceptance" \
   "$RUN/App.app/Contents/Info.plist" 2>/dev/null
 codesign --force --sign - "$RUN/App.app" >/dev/null 2>&1 || say "WARN: ad-hoc signing failed"
-APPBIN="$RUN/App.app/Contents/MacOS/MagpieTunnelStatus"
+APPBIN="$RUN/App.app/Contents/MacOS/WebUITunnelStatus"
 
 # MARK: - launch
 

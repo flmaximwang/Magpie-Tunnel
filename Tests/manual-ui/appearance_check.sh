@@ -40,7 +40,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
-APP="${REPO}/dist/Magpie-WebUI-Tunnel.app"
+APP="${REPO}/dist/WebUI-Tunnel.app"
 WANT=""
 OUT=""
 KEEP=0
@@ -69,7 +69,7 @@ say() { echo "$@" >&2; }
 fail_env() { echo "ENV: $*" >&2; exit 3; }
 
 [ -d "$APP" ] || fail_env "app bundle not found: $APP"
-APP_BIN_SRC="$APP/Contents/MacOS/MagpieTunnelStatus"
+APP_BIN_SRC="$APP/Contents/MacOS/WebUITunnelStatus"
 [ -x "$APP_BIN_SRC" ] || fail_env "executable not found: $APP_BIN_SRC"
 for tool in jq plutil codesign screencapture; do
   command -v "$tool" >/dev/null || fail_env "'$tool' not found"

@@ -5,29 +5,38 @@
 位置：`~/Library/Application Support/MagpieWebTunnel/targets.conf`（可用 `MAGPIE_TUNNEL_CONFIG` 或 `--config` 覆盖，见下）。
 
 ```text
-# magpie 隧道目标配置 —— 改这一个文件，隧道守护和菜单栏 App 都跟着变
+# WebUI 隧道目标配置 —— 改这一个文件，隧道守护和菜单栏 App 都跟着变
 TC2C4G2026|3430|ubuntu@43.142.18.254|3430|3bdf4869eb195854f1f322fee217dc6d
 ZLab4090D|3431|wangfanlin1@100.68.85.3|3430|
+MetaCubeXD-Server|8788|ubuntu@43.142.18.254|8788||http://127.0.0.1:{port}/
 ```
 
 ### 行格式
 
 ```
-名字|本地端口|SSH目标|远端端口|Web密钥
+名字|本地端口|SSH目标|远端端口|密钥|打开地址
 ```
 
 | 字段 | 规则 |
 | --- | --- |
 | 名字 | 非空；不得含 `/` `\` `:`，不得以 `.` 开头（防路径穿越，因为名字直接拼进日志/状态文件路径）；不得重复 |
-| 本地端口 | 1–65535；**不同目标之间不得重复**（一条隧 道 就是一个 127.0.0.1 监听） |
+| 本地端口 | 1–65535；**不同目标之间不得重复**（一条隧道就是一个 127.0.0.1 监听）；**拒绝主流浏览器会拦截的受限端口**（WHATWG Fetch / Chromium `ERR_UNSAFE_PORT` 列表，如 `2049`、`6000`、`6665–6669`、`10080` 等） |
 | SSH目标 | 非空；`user@host` 形式（与命令行 ssh 一致，可含别名） |
-| 远端端口 | 1–65535；远端 sshd 侧转发目标（通常是 magpie 服务端口） |
-| Web密钥 | 可为空（行尾保留 `|` 即 5 段空值，或直接 4 段）；空 = URL 不带 `?k=` |
+| 远端端口 | 1–65535；远端 sshd 侧转发目标（哪个服务跑在远端 loopback 上就填哪个端口） |
+| 密钥 | 可为空（行尾保留 `|` 即 5 段空值，或直接 4 段）；空 = 老规则 URL 不带 `?k=` |
+| 打开地址 | 可选；URL 模板，须以 `http://` 或 `https://` 开头并含 `{port}`。`{port}`/`{key}` 分别展开为本机端口/编码后密钥。留空 = 老规则 `http://127.0.0.1:<端口>/?k=<密钥>` |
+
+### 为什么有「打开地址」
+
+同一个守护既能转 magpie web（URL 需要 `?k=<key>` 这种约定），也能转 Jupyter（`/lab?token=…`）、
+MetaCubeXD（裸 `http://127.0.0.1:<port>/`）、Grafana 等任意远端 loopback HTTP 服务。
+前五个字段与具体 WebUI 无关；第 6 段把这些服务的 URL 差异也用配置表达出来，而不是在代码里特判。
+**旧的两条内置规则没有第 6 段，因此行为逐字节不变。**
 
 ### 解析行为
 
 - `#` 开头为注释，空行忽略；**保存时注释与空行原样保留**（配置窗口写回时也会保留它们）
-- 坏行不致命：字段数不是 4/5、端口越界、名字非法、重复名字/端口 —— 该行忽略，诊断写入主日志，其余行正常生效。配置窗口会把坏行显示成可编辑的一行，原地改好即可
+- 坏行不致命：字段数不是 4/5/6、端口越界、名字非法、重复名字/端口 —— 该行忽略，诊断写入主日志，其余行正常生效。配置窗口会把坏行显示成可编辑的一行，原地改好即可
 - 文件**首次**启动时不存在 → 使用内置默认值（上面的 TC2C4G2026 / ZLab4090D 两条），`--no-default-targets` 可关掉这个兼容行为
 - 文件存在但 0 条有效目标 → 一条隧道都不跑（旧 bash 版此时会退回默认值，这是唯一有意的行为差异，避免幽灵隧道）
 - 运行中重读时文件缺失 → 同样按 0 条目标处理（不会复活刚删掉的隧道）；文件暂时不可读（权限等）→ 保持现有目标不变，下个周期重试
@@ -38,11 +47,13 @@ ZLab4090D|3431|wangfanlin1@100.68.85.3|3430|
 
 在配置窗口按「保存并应用」时不等轮询：App 写一份 `reload.request`（请求 id + 文件内容摘要），守护每 0.25s 扫这个目录，读到就立刻 apply，并把实际应用的内容摘要与目标数写进 `reload.ack`。App 只有在请求 id 与摘要都对得上时才显示「已应用」；10 秒内没等到则显示「配置已保存，尚未确认应用」，绝不谎报成功。
 
-Magpie-WebUI-Tunnel 每 `--refresh-interval`（默认 10s）重读状态目录；面板打开时会立即刷新一次。
+WebUI-Tunnel 每 `--refresh-interval`（默认 10s）重读状态目录；面板打开时会立即刷新一次。
 
 ## 环境变量覆盖
 
 测试与隔离部署用，优先级：**命令行 > 环境变量 > 默认路径**。
+
+变量名保留 `MAGPIE_TUNNEL_` 前缀是**有意的兼容决定**：运行中的生产守护、用户现有的启动脚本与隔离验收脚本都依赖这些名字和默认路径，改名只会制造无收益的破坏。
 
 | 变量 | 覆盖对象 |
 | --- | --- |
@@ -52,10 +63,10 @@ Magpie-WebUI-Tunnel 每 `--refresh-interval`（默认 10s）重读状态目录�
 | `MAGPIE_TUNNEL_LOCK_DIR` | 锁目录（默认 `…/MagpieWebTunnel`） |
 | `MAGPIE_TUNNEL_SSH_BIN` | ssh 可执行文件路径（默认 `/usr/bin/ssh`；测试注入 mock） |
 
-## magpie-tunneld 命令行
+## webui-tunneld 命令行
 
 ```
-magpie-tunneld [--config <path>] [--status-dir <path>] [--log-dir <path>]
+webui-tunneld [--config <path>] [--status-dir <path>] [--log-dir <path>]
                [--lock-dir <path>] [--ssh-bin <path>]
                [--poll-interval <sec>] [--reload-interval <sec>]
                [--owner-pid <pid>] [--no-default-targets] [-h]
@@ -70,15 +81,15 @@ magpie-tunneld [--config <path>] [--status-dir <path>] [--log-dir <path>]
 
 参数错误 exit 64；已有守护在跑（flock 冲突或旧目录锁里有活 pid）exit 1 并提示对方 pid；SIGTERM/SIGINT 优雅退出 exit 0。
 
-## MagpieTunnelStatus 命令行
+## WebUITunnelStatus 命令行
 
 ```
-MagpieTunnelStatus [--config <path>] [--status-dir <path>] [--log-dir <path>]
+WebUITunnelStatus [--config <path>] [--status-dir <path>] [--log-dir <path>]
                    [--lock-dir <path>] [--ssh-bin <path>]
                    [--refresh-interval <sec>] [--smoke-test]
 ```
 
-这五个路径参数是 App 的**唯一真相**：App 拉起包内 `magpie-tunneld` 时会把它们连同 `--owner-pid` 一起原样传给守护（同时继承 App 的环境变量，命令行为准）。所以隔离运行（如 `--lock-dir /tmp/magpie-accept/lock`）不会去抢生产锁，也不会误杀生产守护。
+这五个路径参数是 App 的**唯一真相**：App 拉起包内 `webui-tunneld` 时会把它们连同 `--owner-pid` 一起原样传给守护（同时继承 App 的环境变量，命令行为准）。所以隔离运行（如 `--lock-dir /tmp/magpie-accept/lock`）不会去抢生产锁，也不会误杀生产守护。
 
 `--ssh-bin`：覆盖隧道使用的 ssh 可执行文件（默认 `/usr/bin/ssh`），用于注入 mock ssh；不传时仍可由 `MAGPIE_TUNNEL_SSH_BIN` 覆盖。
 

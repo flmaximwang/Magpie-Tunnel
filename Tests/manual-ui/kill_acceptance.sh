@@ -28,7 +28,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
-APP="${REPO}/dist/Magpie-WebUI-Tunnel.app"
+APP="${REPO}/dist/WebUI-Tunnel.app"
 KEEP=0
 JSON=0
 
@@ -71,7 +71,7 @@ fail() {
 # MARK: - environment
 
 [ -d "$APP" ] || { echo "ENV: app bundle not found: $APP" >&2; exit 3; }
-APP_BIN_SRC="$APP/Contents/MacOS/MagpieTunnelStatus"
+APP_BIN_SRC="$APP/Contents/MacOS/WebUITunnelStatus"
 [ -x "$APP_BIN_SRC" ] || { echo "ENV: executable not found: $APP_BIN_SRC" >&2; exit 3; }
 for tool in jq nc codesign ps; do
   command -v "$tool" >/dev/null || { echo "ENV: '$tool' not found" >&2; exit 3; }
@@ -82,7 +82,7 @@ TMPBASE="${TMPBASE%/}"
 WORK="$(mktemp -d "$TMPBASE/magpie-kill-accept.XXXXXX")"
 RUN="$WORK/run"
 APPDIR="$RUN/App.app"
-APPBIN="$APPDIR/Contents/MacOS/MagpieTunnelStatus"
+APPBIN="$APPDIR/Contents/MacOS/WebUITunnelStatus"
 N1="kill-one"
 N2="kill-two"
 
@@ -117,7 +117,7 @@ pids_matching() {
 }
 
 app_pids()    { pids_matching "$APPBIN"; }
-daemon_pids() { pids_matching "$APPDIR/Contents/MacOS/magpie-tunneld"; }
+daemon_pids() { pids_matching "$APPDIR/Contents/MacOS/webui-tunneld"; }
 # Only the ssh children carry `mock-ssh -N`; the app and the daemon pass
 # `--ssh-bin <mock-ssh>` and must not be counted here.
 ssh_pids()    { pids_matching "$RUN/mock-ssh -N"; }

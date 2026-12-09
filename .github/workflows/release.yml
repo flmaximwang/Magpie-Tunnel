@@ -28,26 +28,26 @@ jobs:
         run: swift test
 
       - name: Build universal .app
-        run: MAGPIE_TUNNEL_UNIVERSAL=1 ./scripts/build-apps.sh
+        run: WEBUI_TUNNEL_UNIVERSAL=1 ./scripts/build-apps.sh
 
       - name: Verify bundle
         run: |
-          APP='dist/Magpie-WebUI-Tunnel.app'
-          test -x "$APP/Contents/MacOS/MagpieTunnelStatus"
-          test -x "$APP/Contents/MacOS/magpie-tunneld"
+          APP='dist/WebUI-Tunnel.app'
+          test -x "$APP/Contents/MacOS/WebUITunnelStatus"
+          test -x "$APP/Contents/MacOS/webui-tunneld"
           codesign --verify --deep --strict "$APP"
           plutil -lint "$APP/Contents/Info.plist"
           VERSION="${GITHUB_REF_NAME#v}"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist" \
             | grep -x "$VERSION"
-          lipo -info "$APP/Contents/MacOS/MagpieTunnelStatus" | grep -q x86_64
-          lipo -info "$APP/Contents/MacOS/MagpieTunnelStatus" | grep -q arm64
+          lipo -info "$APP/Contents/MacOS/WebUITunnelStatus" | grep -q x86_64
+          lipo -info "$APP/Contents/MacOS/WebUITunnelStatus" | grep -q arm64
 
       - name: Package zip
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          NAME="Magpie-WebUI-Tunnel-${VERSION}.zip"
-          ditto -c -k --sequesterRsrc --keepParent 'dist/Magpie-WebUI-Tunnel.app' "dist/$NAME"
+          NAME="WebUI-Tunnel-${VERSION}.zip"
+          ditto -c -k --sequesterRsrc --keepParent 'dist/WebUI-Tunnel.app' "dist/$NAME"
           # Checksums must name the files as a downloader sees them (flat, next
           # to the zip), not dist/-prefixed paths that only exist in this repo.
           ( cd dist && shasum -a 256 "$NAME" > SHA256SUMS.txt )
@@ -59,7 +59,7 @@ jobs:
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           gh release create "$GITHUB_REF_NAME" \
-            "dist/Magpie-WebUI-Tunnel-${VERSION}.zip" \
+            "dist/WebUI-Tunnel-${VERSION}.zip" \
             dist/SHA256SUMS.txt \
-            --title "Magpie-WebUI-Tunnel $VERSION" \
+            --title "WebUI-Tunnel $VERSION" \
             --generate-notes

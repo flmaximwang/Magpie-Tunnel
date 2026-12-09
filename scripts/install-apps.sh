@@ -25,7 +25,7 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 
-APP_NAME="Magpie-WebUI-Tunnel.app"
+APP_NAME="WebUI-Tunnel.app"
 SRC="$REPO/dist/$APP_NAME"
 if [[ ! -d "$SRC" ]]; then
   echo "error: $SRC 不存在 —— 先运行 scripts/build-apps.sh" >&2
@@ -38,7 +38,7 @@ LEGACY_STATUS="$APPS_DIR/Magpie Tunnel Status.app"
 
 if [[ -e "$DST" ]]; then
   if [[ "$FORCE" -ne 1 ]]; then
-    echo "error: $DST 已存在。确认覆盖请加 --force（建议先退出正在运行的 Magpie-WebUI-Tunnel：退出应用会结束守护与所有隧道）" >&2
+    echo "error: $DST 已存在。确认覆盖请加 --force（建议先退出正在运行的 WebUI-Tunnel：退出应用会结束守护与所有隧道）" >&2
     exit 1
   fi
   echo "==> 覆盖 $DST"
@@ -62,15 +62,15 @@ if [[ -d "$LEGACY_STATUS" ]]; then
 NOTE
 fi
 
-if pgrep -f 'magpie-web-tunnel|magpie-tunneld' >/dev/null 2>&1; then
+if pgrep -f 'magpie-web-tunnel|webui-tunneld' >/dev/null 2>&1; then
   cat <<'NOTE'
 
 ⚠  检测到隧道守护进程仍在运行（本脚本没有动它，也不会动它）。
    新版退出应用就会结束守护与所有隧道；从旧版切过来请手动执行：
      1. 退出旧的菜单栏应用（若菜单里没有退出项，用 pkill -f 'magpie-web-tunnel'）
-     2. 确认守护已结束: pgrep -f 'magpie-web-tunnel|magpie-tunneld' 应无输出
+     2. 确认守护已结束: pgrep -f 'magpie-web-tunnel|webui-tunneld' 应无输出
      3. 把旧 .app（如 Magpie Web 隧道.app）拖进废纸篓
-     4. 再打开刚装好的 Magpie-WebUI-Tunnel.app
+     4. 再打开刚装好的 WebUI-Tunnel.app
 NOTE
 fi
 

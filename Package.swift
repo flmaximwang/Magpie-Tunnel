@@ -2,44 +2,44 @@
 import PackageDescription
 
 let package = Package(
-    name: "MagpieTunnel",
+    name: "WebUITunnel",
     platforms: [
         .macOS(.v12)
     ],
     products: [
-        .library(name: "MagpieTunnelCore", targets: ["MagpieTunnelCore"]),
-        .executable(name: "MagpieTunnelDaemon", targets: ["magpie-tunneld"]),
-        .executable(name: "MagpieTunnelStatus", targets: ["MagpieTunnelStatus"]),
+        .library(name: "WebUITunnelCore", targets: ["WebUITunnelCore"]),
+        .executable(name: "WebUITunnelDaemon", targets: ["webui-tunneld"]),
+        .executable(name: "WebUITunnelStatus", targets: ["WebUITunnelStatus"]),
     ],
     targets: [
         .target(
-            name: "MagpieTunnelCore",
-            path: "Sources/MagpieTunnelCore"
+            name: "WebUITunnelCore",
+            path: "Sources/WebUITunnelCore"
         ),
         .executableTarget(
-            name: "magpie-tunneld",
-            dependencies: ["MagpieTunnelCore"],
-            path: "Sources/magpie-tunneld"
+            name: "webui-tunneld",
+            dependencies: ["WebUITunnelCore"],
+            path: "Sources/webui-tunneld"
         ),
         .executableTarget(
-            name: "MagpieTunnelStatus",
-            dependencies: ["MagpieTunnelCore"],
-            path: "Sources/MagpieTunnelStatus"
+            name: "WebUITunnelStatus",
+            dependencies: ["WebUITunnelCore"],
+            path: "Sources/WebUITunnelStatus"
         ),
         .testTarget(
-            name: "MagpieTunnelCoreTests",
-            dependencies: ["MagpieTunnelCore"],
-            path: "Tests/MagpieTunnelCoreTests"
+            name: "WebUITunnelCoreTests",
+            dependencies: ["WebUITunnelCore"],
+            path: "Tests/WebUITunnelCoreTests"
         ),
         .testTarget(
-            name: "MagpieTunnelDaemonTests",
-            dependencies: ["MagpieTunnelCore"],
-            path: "Tests/MagpieTunnelDaemonTests"
+            name: "WebUITunnelDaemonTests",
+            dependencies: ["WebUITunnelCore"],
+            path: "Tests/WebUITunnelDaemonTests"
         ),
         .testTarget(
-            name: "MagpieTunnelStatusTests",
-            dependencies: ["MagpieTunnelCore", "MagpieTunnelStatus"],
-            path: "Tests/MagpieTunnelStatusTests"
+            name: "WebUITunnelStatusTests",
+            dependencies: ["WebUITunnelCore", "WebUITunnelStatus"],
+            path: "Tests/WebUITunnelStatusTests"
         ),
     ],
     swiftLanguageVersions: [.v5]
