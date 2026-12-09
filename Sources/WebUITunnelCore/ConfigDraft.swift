@@ -231,6 +231,8 @@ public struct ConfigDraft: Equatable {
 
         if target.localPort < 1 || target.localPort > 65535 {
             result.localPort = "本机端口应在 1...65535"
+        } else if let blocked = BrowserBlockedPorts.rejectionMessage(for: target.localPort) {
+            result.localPort = blocked
         } else if others.contains(where: { row in
             if case .target(let other) = row.kind { return other.localPort == target.localPort }
             return false

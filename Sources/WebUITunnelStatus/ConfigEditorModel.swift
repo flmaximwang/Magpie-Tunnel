@@ -277,17 +277,20 @@ final class ConfigEditorModel {
         return id
     }
 
-    /// First port at or above `start` that `used` does not contain.
+    /// First port at or above `start` that is neither in `used` nor blocked by
+    /// browsers (`BrowserBlockedPorts`).
     ///
     /// Bounded: an unbounded walk over a draft that already holds every port
     /// would run past 65535 into values the validator rejects. When nothing is
-    /// free the caller gets `start` back, and the form's duplicate-port problem
+    /// free the caller gets `start` back, and the form's validation problem
     /// blocks the save instead of silently writing an out-of-range port.
     static func freeLocalPort(startingAt start: Int = 3430, used: [Int]) -> Int {
         let usedPorts = Set(used)
         var port = start
-        while usedPorts.contains(port), port < 65535 { port += 1 }
-        return usedPorts.contains(port) ? start : port
+        while (usedPorts.contains(port) || BrowserBlockedPorts.isBlocked(port)), port < 65535 {
+            port += 1
+        }
+        return (usedPorts.contains(port) || BrowserBlockedPorts.isBlocked(port)) ? start : port
     }
 
     @discardableResult

@@ -80,6 +80,25 @@ final class TargetsParserTests: XCTestCase {
         }
     }
 
+    func testBrowserBlockedLocalPortRejectedWithWarning() {
+        for blocked in [22, 2049, 4190, 6000, 6667, 10080] {
+            let parsed = TargetsParser.parse("t|\(blocked)|h|3430\n")
+            XCTAssertTrue(parsed.targets.isEmpty, "browser-blocked local port \(blocked) should be rejected")
+            XCTAssertEqual(parsed.diagnostics.count, 1)
+            XCTAssertTrue(parsed.diagnostics[0].contains("\(blocked)"), parsed.diagnostics[0])
+            XCTAssertTrue(parsed.diagnostics[0].contains("ERR_UNSAFE_PORT"), parsed.diagnostics[0])
+        }
+    }
+
+    func testBrowserBlockedPortStillAllowedAsRemotePort() {
+        // Remote ports are only dialed by sshd on the server, never directly by the browser.
+        let parsed = TargetsParser.parse("t|2051|h|2049\n")
+        XCTAssertEqual(parsed.diagnostics, [])
+        XCTAssertEqual(parsed.targets.count, 1)
+        XCTAssertEqual(parsed.targets[0].localPort, 2051)
+        XCTAssertEqual(parsed.targets[0].remotePort, 2049)
+    }
+
     func testRemotePortValidated() {
         let parsed = TargetsParser.parse("t|20001|h|99999\n")
         XCTAssertTrue(parsed.targets.isEmpty)

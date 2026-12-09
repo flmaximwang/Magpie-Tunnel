@@ -32,6 +32,7 @@ final class ConfigWindowController: NSWindowController, NSWindowDelegate {
 
     private let formStack = NSStackView()
     private var problemLabels: [NSTextField] = []
+    private var displayedProblems = ConfigDraft.FieldProblems()
     private let brokenLineStack = NSStackView()
     private let brokenLineField = NSTextField()
     private let formTitleLabel = NSTextField(labelWithString: "")
@@ -556,7 +557,9 @@ final class ConfigWindowController: NSWindowController, NSWindowDelegate {
         }
         urlTemplateField.stringValue = form.urlTemplate
         updateKeyFieldMode()
-        showProblems(ConfigDraft.FieldProblems())
+        var initialProblems = ConfigDraft.FieldProblems()
+        initialProblems.localPort = model.problems(for: id, form: form).localPort
+        showProblems(initialProblems)
     }
 
     private func clearForm() {
@@ -566,14 +569,16 @@ final class ConfigWindowController: NSWindowController, NSWindowDelegate {
                       webKeyField, keyVisibleField, urlTemplateField] {
             field.stringValue = ""
         }
-        for label in problemLabels { label.isHidden = true }
+        clearProblemLabels()
     }
 
     private func clearProblemLabels() {
+        displayedProblems = ConfigDraft.FieldProblems()
         for label in problemLabels { label.isHidden = true }
     }
 
     private func showProblems(_ problems: ConfigDraft.FieldProblems) {
+        displayedProblems = problems
         let messages = [problems.name, problems.localPort, problems.sshTarget,
                         problems.remotePort, problems.urlTemplate]
         for (index, label) in problemLabels.enumerated() {
@@ -768,6 +773,41 @@ final class ConfigWindowController: NSWindowController, NSWindowDelegate {
         alert.runModal()
     }
 
+    // MARK: - live validation
+
+    enum EditedField: Equatable {
+        case name
+        case localPort
+        case sshTarget
+        case remotePort
+        case urlTemplate
+    }
+
+    /// Update the visible field-problem set while typing.
+    ///
+    /// `localPort` problems (including browser-blocked ports like 2049 and
+    /// duplicate ports) appear immediately as the user types; other fields
+    /// refresh only when they were already displaying an error so a new tunnel
+    /// does not flash errors on fields the user has not reached yet.
+    static func liveProblems(afterEditing field: EditedField,
+                             currentDisplayed: ConfigDraft.FieldProblems,
+                             evaluated: ConfigDraft.FieldProblems) -> ConfigDraft.FieldProblems {
+        var next = currentDisplayed
+        switch field {
+        case .localPort:
+            next.localPort = evaluated.localPort
+        case .name:
+            if next.name != nil { next.name = evaluated.name }
+        case .sshTarget:
+            if next.sshTarget != nil { next.sshTarget = evaluated.sshTarget }
+        case .remotePort:
+            if next.remotePort != nil { next.remotePort = evaluated.remotePort }
+        case .urlTemplate:
+            if next.urlTemplate != nil { next.urlTemplate = evaluated.urlTemplate }
+        }
+        return next
+    }
+
     // MARK: - quit support
 
     func saveForQuit() -> String? {
@@ -936,6 +976,24 @@ extension ConfigWindowController: NSTableViewDataSource, NSTableViewDelegate {
 extension ConfigWindowController: NSTextFieldDelegate {
     func controlTextDidChange(_ obj: Notification) {
         commitFormToDraft()
+        guard let id = selectedRowID,
+              model.rows.first(where: { $0.id == id })?.isBroken == false,
+              let field = obj.object as? NSTextField,
+              let edited = editedField(for: field) else { return }
+        let evaluated = model.problems(for: id, form: currentForm())
+        let next = Self.liveProblems(afterEditing: edited,
+                                     currentDisplayed: displayedProblems,
+                                     evaluated: evaluated)
+        showProblems(next)
+    }
+
+    private func editedField(for control: NSTextField) -> EditedField? {
+        if control === localPortField { return .localPort }
+        if control === nameField { return .name }
+        if control === sshTargetField { return .sshTarget }
+        if control === remotePortField { return .remotePort }
+        if control === urlTemplateField { return .urlTemplate }
+        return nil
     }
 }
 

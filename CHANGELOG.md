@@ -7,6 +7,7 @@
 ### 新增
 
 - **从 magpie 专用升级为通用 SSH WebUI 隧道**：目标配置新增可选的第 6 字段「打开地址」（URL 模板），`{port}`/`{key}` 分别展开为本机端口与编码后的密钥，因此同一个守护可以转发 Jupyter、MetaCubeXD、Grafana 等任意远端 loopback HTTP 服务。配置窗口也新增这一行输入并带校验（必须以 `http(s)://` 开头且含 `{port}`）。
+- **内置浏览器受限端口拦截与实时警告**：基于 WHATWG Fetch §2.9 与 Chromium `kRestrictedPorts`（82 个 `1...65535` 端口，如 `2049/nfs`、`6000/x11`、`6665–6669/irc`、`10080/amanda` 等），解析 `targets.conf`、新增自动选端口、编辑输入及保存校验均拒绝受限本机端口并提示 `ERR_UNSAFE_PORT` 原因；远端端口不受限制。
 - 配置窗口的字段问题提示增至 5 行，覆盖新增的打开地址校验。
 
 ### 变更

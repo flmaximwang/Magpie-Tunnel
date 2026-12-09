@@ -116,6 +116,7 @@ final class ConfigEditorModelTests: XCTestCase {
             ("broken|3430|user@host-b", "字段数 3"),
             ("bad-port|abc|user@host-b|443|", "本机端口"),
             ("range-port|70000|user@host-b|443|", "不合法"),
+            ("unsafe-port|2049|user@host-b|2048|", "ERR_UNSAFE_PORT"),
             ("alpha|3431|user@host-b|443|", "重复"),
             ("clash|3430|user@host-b|443|", "冲突"),
         ]
@@ -224,6 +225,14 @@ final class ConfigEditorModelTests: XCTestCase {
 
         let bigPort = model.problems(for: alphaID, form: form(localPort: "70000"))
         XCTAssertEqual(bigPort.localPort, "本机端口应在 1...65535", "越界本机端口应报错")
+
+        let unsafePort = model.problems(for: alphaID, form: form(localPort: "2049"))
+        XCTAssertEqual(unsafePort.localPort,
+                       "本机端口 2049（nfs）会被浏览器拦截（ERR_UNSAFE_PORT），请换用其他端口",
+                       "浏览器拦截的本机端口应立即给出拒绝原因与警告")
+
+        let blockedRemoteOnly = model.problems(for: alphaID, form: form(localPort: "2051", remotePort: "2049"))
+        XCTAssertTrue(blockedRemoteOnly.isEmpty, "远端端口不经浏览器访问，不应被浏览器端口黑名单拦截")
 
         let duplicateName = model.problems(for: alphaID,
                                            form: form(named: "beta", localPort: "3430"))
@@ -701,6 +710,10 @@ final class ConfigEditorModelTests: XCTestCase {
     func testFreeLocalPortWalkIsBounded() throws {
         XCTAssertEqual(ConfigEditorModel.freeLocalPort(used: []), 3430, "空草稿从 3430 开始")
         XCTAssertEqual(ConfigEditorModel.freeLocalPort(used: [3430, 3431]), 3432, "跳过已占用端口")
+        XCTAssertEqual(ConfigEditorModel.freeLocalPort(startingAt: 2048, used: [2048]), 2050,
+                       "自动选端口时应跳过浏览器拦截端口 2049 (nfs)")
+        XCTAssertEqual(ConfigEditorModel.freeLocalPort(startingAt: 6665, used: []), 6670,
+                       "自动选端口时应跳过连续的浏览器拦截端口 6665...6669 (irc)")
         XCTAssertEqual(ConfigEditorModel.freeLocalPort(startingAt: 65533, used: []), 65533)
         XCTAssertEqual(ConfigEditorModel.freeLocalPort(startingAt: 65533,
                                                        used: [65533, 65534]),
@@ -710,6 +723,25 @@ final class ConfigEditorModelTests: XCTestCase {
                        65534, "无端口可用时应回落而不是越过 65535")
         XCTAssertEqual(ConfigEditorModel.freeLocalPort(startingAt: 65535, used: [65535]), 65535,
                        "从上限起步且被占用时也不得越界")
+    }
+
+    func testSavingBrowserBlockedLocalPortIsRefusedWithoutWritingDisk() throws {
+        let model = try makeModel(sampleText)
+        let alphaID = try targetID("alpha", in: model)
+        XCTAssertTrue(model.apply(form(named: "alpha", localPort: "2049",
+                                       sshTarget: "user@host-a", remotePort: "2048",
+                                       webKey: "deadbeef"), to: alphaID))
+
+        let result = model.save()
+        guard case .blocked(let problems) = result else {
+            XCTFail("本机端口为 2049 时保存必须被拒绝，实际 \(result)")
+            return
+        }
+        XCTAssertEqual(problems.count, 1)
+        XCTAssertEqual(problems[0].line, 2)
+        XCTAssertTrue(problems[0].message.contains("2049"))
+        XCTAssertTrue(problems[0].message.contains("ERR_UNSAFE_PORT"))
+        XCTAssertEqual(try diskText(), sampleText, "被拦截的保存不得改写磁盘文件")
     }
 
     // MARK: - successful save state

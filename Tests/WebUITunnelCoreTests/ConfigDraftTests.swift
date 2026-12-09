@@ -274,6 +274,27 @@ final class ConfigDraftTests: XCTestCase {
         XCTAssertEqual(problems.sshTarget, "SSH 目标不能包含空格")
     }
 
+    func testBrowserBlockedLocalPortIsReportedAndBlocksSave() {
+        let blocked = TargetConfig(name: "aistudio", localPort: 2049,
+                                   sshTarget: "ubuntu@host", remotePort: 2048)
+        let problems = ConfigDraft().problems(for: blocked)
+        XCTAssertEqual(problems.localPort,
+                       "本机端口 2049（nfs）会被浏览器拦截（ERR_UNSAFE_PORT），请换用其他端口")
+        XCTAssertNil(problems.remotePort)
+        XCTAssertFalse(problems.isEmpty)
+
+        var draft = ConfigDraft()
+        draft.addTarget(blocked)
+        let blocking = draft.blockingProblems()
+        XCTAssertEqual(blocking.count, 1)
+        XCTAssertTrue(blocking[0].message.contains("ERR_UNSAFE_PORT"))
+
+        // Using a browser-blocked port as remotePort is still valid.
+        let remoteBlocked = TargetConfig(name: "ok", localPort: 2051,
+                                         sshTarget: "ubuntu@host", remotePort: 2049)
+        XCTAssertTrue(ConfigDraft().problems(for: remoteBlocked).isEmpty)
+    }
+
     func testBlockingProblemsListEveryOffendingRow() {
         let draft = ConfigDraft.from(text: "alpha|3430|user@host|443|\nbroken\n")
         let blocking = draft.blockingProblems()

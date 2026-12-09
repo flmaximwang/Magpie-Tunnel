@@ -114,6 +114,9 @@ public struct ConfigDocument: Equatable {
         guard let localPort = Int(portText), (1...65535).contains(localPort) else {
             return problem("“\(name)” 的本机端口 “\(portText)” 不合法（应为 1...65535）")
         }
+        if let blocked = BrowserBlockedPorts.rejectionMessage(for: localPort) {
+            return problem("“\(name)” 的\(blocked)")
+        }
         guard let remotePort = Int(remoteText), (1...65535).contains(remotePort) else {
             return problem("“\(name)” 的远端端口 “\(remoteText)” 不合法（应为 1...65535）")
         }

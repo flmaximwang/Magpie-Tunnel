@@ -176,4 +176,41 @@ final class ConfigWindowPresentationTests: XCTestCase {
         XCTAssertNil(ConfigWindowController.rowID(named: brokenTitle, in: model.rows),
                      "坏行原文也不是隧道名")
     }
+
+    // MARK: - live port validation while typing
+
+    func testTypingBlockedLocalPortWarnsImmediatelyWithoutNaggingOtherFields() {
+        let evaluated = ConfigDraft.FieldProblems(
+            name: "名字不能为空",
+            localPort: BrowserBlockedPorts.rejectionMessage(for: 2049),
+            sshTarget: "SSH 目标不能为空"
+        )
+        let afterPort = ConfigWindowController.liveProblems(
+            afterEditing: .localPort,
+            currentDisplayed: ConfigDraft.FieldProblems(),
+            evaluated: evaluated
+        )
+        XCTAssertEqual(afterPort.localPort, BrowserBlockedPorts.rejectionMessage(for: 2049),
+                       "输入 2049 时应立即显示浏览器拦截警告")
+        XCTAssertNil(afterPort.name, "尚未编辑名称时不应提前在名称字段报红")
+        XCTAssertNil(afterPort.sshTarget, "尚未编辑 SSH 目标时不应提前报红")
+
+        let fixed = ConfigWindowController.liveProblems(
+            afterEditing: .localPort,
+            currentDisplayed: afterPort,
+            evaluated: ConfigDraft.FieldProblems(name: "名字不能为空", localPort: nil, sshTarget: "SSH 目标不能为空")
+        )
+        XCTAssertNil(fixed.localPort, "改成合法端口后警告应立即清除")
+    }
+
+    func testFixingAlreadyDisplayedFieldClearsOnlyThatProblem() {
+        let shown = ConfigDraft.FieldProblems(name: "名字不能为空", localPort: nil, sshTarget: "SSH 目标不能为空")
+        let afterName = ConfigWindowController.liveProblems(
+            afterEditing: .name,
+            currentDisplayed: shown,
+            evaluated: ConfigDraft.FieldProblems(name: nil, localPort: nil, sshTarget: "SSH 目标不能为空")
+        )
+        XCTAssertNil(afterName.name, "已显示的名称错误修好后应立即消除")
+        XCTAssertEqual(afterName.sshTarget, "SSH 目标不能为空", "其他尚未修复的错误继续保留")
+    }
 }
