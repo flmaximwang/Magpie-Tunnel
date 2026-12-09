@@ -1,6 +1,6 @@
 # Automated UI acceptance for the menu-bar app
 
-Four files, no third-party dependencies, no changes to `Sources/MagpieTunnelStatus/`:
+Four files, no third-party dependencies, no changes to `Sources/WebUITunnelStatus/`:
 
 | file | what it is |
 | --- | --- |
@@ -69,13 +69,13 @@ covered), `3` environment problem.
 - Every path is redirected into the temp dir, both on the command line and through the environment
   (`MAGPIE_TUNNEL_CONFIG`, `MAGPIE_TUNNEL_STATUS_DIR`, `MAGPIE_TUNNEL_LOG_DIR`,
   `MAGPIE_TUNNEL_LOCK_DIR`, `MAGPIE_TUNNEL_SSH_BIN`). The environment matters because the app
-  spawns `magpie-tunneld` with **only** `--owner-pid`, so the daemon inherits the redirect from
+  spawns `webui-tunneld` with **only** `--owner-pid`, so the daemon inherits the redirect from
   the environment. `~/.local`-style production paths (`~/Library/Application Support/MagpieWebTunnel`)
   are never opened.
 - `MAGPIE_TUNNEL_SSH_BIN` points at a `exit 1` shell script, and the test targets use
   `example.invalid`, so no connection is ever attempted.
 - The test config follows the real format `name|local_port|ssh_target|remote_port|web_key`
-  (`Sources/MagpieTunnelCore/TargetsParser.swift:21-30`). A malformed row makes the app show
+  (`Sources/WebUITunnelCore/TargetsParser.swift:21-30`). A malformed row makes the app show
   "修正配置" instead of a table, which would hide the very row view this check exists for.
 - Cleanup kills the launched pid and then any process whose command line mentions the temp dir.
   Nothing is matched by name, so the installed app and its daemon cannot be touched.
@@ -124,7 +124,7 @@ if let name = options.openWindow {   // --open-config / --open-logs
 
 with an `@objc` wrapper around the existing private `showConfigurationWindow()` / `showLogWindow()`.
 That is deliberately **not** added here: this directory only holds test tooling, and
-`Sources/MagpieTunnelStatus/` belongs to another subtask. Everything above works today without it.
+`Sources/WebUITunnelStatus/` belongs to another subtask. Everything above works today without it.
 
 ## Synthetic clicks that get swallowed by an overlay
 
@@ -195,7 +195,7 @@ for it when the click path works.
 
 ## Result on this machine
 
-`dist/Magpie-WebUI-Tunnel.app` (1.2.1/5) → `pass`; both windows `drawn`
+`dist/WebUI-Tunnel.app` (1.2.1/5) → `pass`; both windows `drawn`
 (config `opaqueRatio` 0.9994 / 286 colour buckets, logs 0.9995 / 251), main thread `responsive-idle`
 in both samples, popover `method: "AXPress"` (the click is swallowed here, see above).
 
@@ -248,7 +248,7 @@ every 2 s, and when the app dies it must take every ssh child down, write `down|
 to each status file and remove the lock files.
 
 1. build a sandbox: `status/`, `logs/`, `lock/`, a two-row `targets.conf` and a mock ssh;
-2. launch `Contents/MacOS/MagpieTunnelStatus` directly (not `open -n -a`: `open` hands back no
+2. launch `Contents/MacOS/WebUITunnelStatus` directly (not `open -n -a`: `open` hands back no
    pid, and this run has to `kill -9` exactly the process it started);
 3. poll up to 15 s for both status files to read `up|…|port=<local port>`;
 4. record the daemon pid, the ssh child pids and the local ports each of them holds;

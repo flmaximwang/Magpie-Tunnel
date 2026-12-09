@@ -1,24 +1,24 @@
 # 架构
 
 ```text
-targets.conf ──解析──▶ [TargetConfig] ──守护进程 magpie-tunneld──▶ ssh -N -L 127.0.0.1:<lport>:127.0.0.1:<rport> <host>
+targets.conf ──解析──▶ [TargetConfig] ──守护进程 webui-tunneld──▶ ssh -N -L 127.0.0.1:<lport>:127.0.0.1:<rport> <host>
      ▲                       │                                            │
      │ 保存并应用             │ 20s 差量 reload / 0.25s 即时重读            │ TCP 探测 127.0.0.1:<lport>
      │ reload.request/ack     ▼                                            ▼
      │               status/<名字>  up|connecting|down|<epoch>|detail   magpie-web-tunnel-<名字>.log
      │                       │
      │                       ▼  ~10s 轮询（面板打开时随刷新重建）
-     └── 隧道配置窗口 ◀── MagpieTunnelStatus 菜单栏：喜鹊图标 + 弹出面板
-        隧道日志窗口          （就是 Magpie-WebUI-Tunnel.app 本身；打开时拉起包内 magpie-tunneld）
+     └── 隧道配置窗口 ◀── WebUITunnelStatus 菜单栏：喜鹊图标 + 弹出面板
+        隧道日志窗口          （就是 WebUI-Tunnel.app 本身；打开时拉起包内 webui-tunneld）
 ```
 
 ## Swift Package 布局
 
 ```text
-Sources/MagpieTunnelCore/        # 核心库（全部纯逻辑，可测）
-├── TargetConfig.swift           #   name|lport|ssh|rport|key 五元组；builtInDefaults
+Sources/WebUITunnelCore/        # 核心库（全部纯逻辑，可测）
+├── TargetConfig.swift           #   name|lport|ssh|rport|key|urlTemplate 六元组；builtInDefaults
 ├── TargetsParser.swift          #   解析/序列化 targets.conf：保留注释与空行、诊断坏行
-├── TunnelURLBuilder.swift       #   http://127.0.0.1:<p>/?k=<key>（percent-encode，绝不 ?key=）
+├── TunnelURLBuilder.swift       #   模板（{port}/{key}）优先，否则 http://127.0.0.1:<p>/?k=<key>（绝不 ?key=）
 ├── ConfigDocument.swift         #   逐行解析 targets.conf：保留注释/空行，坏行带行号与原因
 │                                #   行级校验 parseRow：守护与配置窗口共用同一套规则
 ├── ConfigDraft.swift            #   配置窗口的草稿模型：增/改/删/撤销删除、字段级校验、
@@ -34,7 +34,7 @@ Sources/MagpieTunnelCore/        # 核心库（全部纯逻辑，可测）
 ├── TCPProbe.swift               #   非阻塞 connect + poll 探测
 └── TunnelPaths.swift            #   全部路径常量 + MAGPIE_TUNNEL_* 环境变量覆盖
 
-Sources/magpie-tunneld/          # 隧道守护进程（打包成 Magpie-WebUI-Tunnel.app）
+Sources/webui-tunneld/          # 隧道守护进程（打包成 WebUI-Tunnel.app）
 ├── DaemonOptions.swift          #   CLI 解析（--config 等，错误 exit 64）
 ├── SSHProcess.swift             #   posix_spawnp + 独立进程组 + dup2 到隧道日志；
 │                                #   ssh 参数与旧 bash 版逐字节一致（BatchMode 等硬化项）
@@ -44,7 +44,7 @@ Sources/magpie-tunneld/          # 隧道守护进程（打包成 Magpie-WebUI-T
 │                                #   20s 差量 reload + 0.25s 即时重读请求、App 归属看门狗
 └── main.swift                   #   入口
 
-Sources/MagpieTunnelStatus/      # 菜单栏入口（Magpie-WebUI-Tunnel.app 的 CFBundleExecutable）
+Sources/WebUITunnelStatus/      # 菜单栏入口（WebUI-Tunnel.app 的 CFBundleExecutable）
 ├── PanelModel.swift             #   纯模型：TunnelConnectionState / TunnelRow / PanelEmptyState
 │                                #   PanelStateBuilder：配置 + 状态 → 副标题、空态、图标状态
 ├── PanelViewController.swift    #   弹出面板：概况、隧道行、空态按钮、隧道配置/隧道日志/更多
@@ -119,8 +119,8 @@ ssh 的 stdout/stderr 直接 `dup2` 到该隧道的日志文件（与旧版 `>> 
 
 ## 测试策略
 
-- **MagpieTunnelCoreTests（78 个）**：解析/序列化字节级往返、配置草稿（保留注释、增删改撤销、字段校验、快照冲突）、重读会合（摘要/请求/ack 往返、归属记录）、日志增量读取（轮转/截断/大文件尾部/搜索）、URL 不变量、状态原子写、日志轮转、锁竞争、TCP 探测（真实 `/usr/bin/nc -l` 监听）、路径布局与环境变量
-- **MagpieTunnelDaemonTests（12 个）**：黑盒拉起真实构建的二进制 + mock ssh 脚本 + 随机空闲端口；覆盖就绪/SIGTERM 无孤儿/断线重连/差量 reload/换配置重启/双实例拒绝/失败退避，以及**即时重读（不依赖轮询周期、缺失配置停全部、摘要不符时 ack 带说明）**与**归属看门狗（App 被杀 → 守护退出、无 `--owner-pid` 时不自退）**
-- **MagpieTunnelStatusTests（52 个）**：面板模型全状态矩阵（含空态三态、副标题、图标可访问性）、ViewModel 文件驱动刷新（缺失配置不回退默认值）、`DaemonController` 起停与归属判断/重读确认（假 `DaemonSystem`，不 spawn 不 kill）、图标资源（18 pt 模板图 + 1x/@2x 双表征 + 纯黑 alpha + 缓存复用）、二进制 `--smoke-test` 端到端输出
+- **WebUITunnelCoreTests（78 个）**：解析/序列化字节级往返、配置草稿（保留注释、增删改撤销、字段校验、快照冲突）、重读会合（摘要/请求/ack 往返、归属记录）、日志增量读取（轮转/截断/大文件尾部/搜索）、URL 不变量、状态原子写、日志轮转、锁竞争、TCP 探测（真实 `/usr/bin/nc -l` 监听）、路径布局与环境变量
+- **WebUITunnelDaemonTests（12 个）**：黑盒拉起真实构建的二进制 + mock ssh 脚本 + 随机空闲端口；覆盖就绪/SIGTERM 无孤儿/断线重连/差量 reload/换配置重启/双实例拒绝/失败退避，以及**即时重读（不依赖轮询周期、缺失配置停全部、摘要不符时 ack 带说明）**与**归属看门狗（App 被杀 → 守护退出、无 `--owner-pid` 时不自退）**
+- **WebUITunnelStatusTests（52 个）**：面板模型全状态矩阵（含空态三态、副标题、图标可访问性）、ViewModel 文件驱动刷新（缺失配置不回退默认值）、`DaemonController` 起停与归属判断/重读确认（假 `DaemonSystem`，不 spawn 不 kill）、图标资源（18 pt 模板图 + 1x/@2x 双表征 + 纯黑 alpha + 缓存复用）、二进制 `--smoke-test` 端到端输出
 
 所有集成测试只用临时目录、mock ssh、随机端口，绝不触碰真实的 `~/Library/Application Support/MagpieWebTunnel`、`~/Applications` 或生产隧道。

@@ -26,9 +26,9 @@ jobs:
 
       - name: Verify bundle
         run: |
-          APP='dist/Magpie-WebUI-Tunnel.app'
-          test -x "$APP/Contents/MacOS/MagpieTunnelStatus"
-          test -x "$APP/Contents/MacOS/magpie-tunneld"
+          APP='dist/WebUI-Tunnel.app'
+          test -x "$APP/Contents/MacOS/WebUITunnelStatus"
+          test -x "$APP/Contents/MacOS/webui-tunneld"
           test -f "$APP/Contents/Resources/AppIcon.icns"
           test -f "$APP/Contents/Resources/MenuIcon-healthy.png"
           test -f "$APP/Contents/Resources/MenuIcon-degraded.png"
@@ -52,7 +52,7 @@ jobs:
           MAGPIE_TUNNEL_STATUS_DIR="$TMP/status" \
           MAGPIE_TUNNEL_LOG_DIR="$TMP/logs" \
           MAGPIE_TUNNEL_LOCK_DIR="$TMP/lock" \
-            'dist/Magpie-WebUI-Tunnel.app/Contents/MacOS/MagpieTunnelStatus' --smoke-test \
+            'dist/WebUI-Tunnel.app/Contents/MacOS/WebUITunnelStatus' --smoke-test \
             | tee "$TMP/out.txt"
           grep -q 'icon=' "$TMP/out.txt"
           grep -q '条隧道' "$TMP/out.txt"

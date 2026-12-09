@@ -1,4 +1,4 @@
-# Magpie-WebUI-Tunnel 菜单栏改版规格
+# WebUI-Tunnel 菜单栏改版规格
 
 设计已确认，实现已完成（见文末「实现状态」）。
 
@@ -7,7 +7,7 @@
 ## 菜单栏面板
 
 - 点击菜单栏图标打开紧凑面板。顶部显示连接概况，中间按配置顺序显示各隧道的名称、连接状态和本地端口，底部提供「隧道配置」「隧道日志」入口与「退出」按钮。
-- 每行直接提供「打开 Magpie」和「复制链接」，仅在隧道已连接时可用。Web 密钥无需在面板上明文显示。
+- 每行直接提供「打开页面」和「复制链接」，仅在隧道已连接时可用。Web 密钥无需在面板上明文显示。
 - 自动刷新状态。已知异常时，显示简短的原因，并可通过日志查看详细信息。只有确认在建立连接时才显示「连接中」。没有可信状态时显示「状态未知」，包括启动后还未收到有效状态的情况。已知文件配置错误应与连接断开区分。
 - 无配置目标时显示「尚未配置隧道」及「添加隧道」。点击后进入配置窗口的新建表单。
 - 面板右上角提供「重启全部隧道」图标按钮（无隧道或配置损坏/不可读时禁用），重启前确认并说明现有连接会短暂中断；右下角提供「退出」按钮（默认常规文字颜色，悬停时变为红色），沿用现有的退出确认对话框。
@@ -35,7 +35,7 @@
 
 ## 命名与安装
 
-- 对外严格使用 `Magpie-WebUI-Tunnel`，包括应用显示名、`Magpie-WebUI-Tunnel.app`、README 和发布包 `Magpie-WebUI-Tunnel-<版本>.zip`。窗口和命令中的应用名使用同一拼写。
+- 对外严格使用 `WebUI-Tunnel`，包括应用显示名、`WebUI-Tunnel.app`、README 和发布包 `WebUI-Tunnel-<版本>.zip`。窗口和命令中的应用名使用同一拼写。
 - 安装说明要求先结束旧版应用及其仍在运行的守护进程，手动卸载旧版 `.app` 后再安装新版。安装流程无需探测或迁移旧应用。
 - 沿用现有 bundle ID、配置与日志路径，以便装上新版后继续使用原有数据。保留现有 macOS 最低版本和公开的隧道配置、链接格式。
 
@@ -49,8 +49,8 @@
 
 已实现并通过验收（2026-11-22），已随 v1.3.0 提交并发布（commit d95ad22 + 15ba992，tag v1.3.0）。未安装到 `~/Applications` —— 安装由用户另行安排。
 
-- `swift test`：Core 92 / Status 93 / Daemon 12，全绿。`scripts/build-apps.sh` 产出 `dist/Magpie-WebUI-Tunnel.app`，`CFBundleDisplayName` 与 `CFBundleName` 均为 `Magpie-WebUI-Tunnel`，bundle ID 与最低系统版本不变。
+- `swift test`：Core 92 / Status 93 / Daemon 12，全绿。`scripts/build-apps.sh` 产出 `dist/WebUI-Tunnel.app`，`CFBundleDisplayName` 与 `CFBundleName` 均为 `WebUI-Tunnel`，bundle ID 与最低系统版本不变。
 - 自动化界面验收：`Tests/manual-ui/ui_acceptance.sh`（面板、两窗口绘制与主线程响应）、`kill_acceptance.sh`（强制退出清理与重启恢复，23 项断言）、`appearance_check.sh`（浅/深色可辨认）。本机状态栏被 `capcap` 覆盖层挡住，脚本会记录 `method: "AXPress"` 并继续，不误判为失败。
 - 人工验收：面板四态与空态、配置窗口的草稿/冲突/坏行修正/删空保存、日志窗口的跟随/搜索/复制/轮转、`kill -9` 与 SIGTERM 两种退出路径，均已逐一截图确认。
-- 发布产物：`Magpie-WebUI-Tunnel-1.3.0.zip` + `SHA256SUMS.txt`（[Release v1.3.0](https://github.com/flmaximwang/Magpie-Tunnel/releases/tag/v1.3.0)），本地下载后校验 checksum OK、plist 1.3.0/build 6、`LSMinimumSystemVersion` 12.0、lipo 双架构、`codesign --verify --deep --strict` 通过、`--smoke-test` 正常。
+- 发布产物：`WebUI-Tunnel-1.3.0.zip` + `SHA256SUMS.txt`（[Release v1.3.0](https://github.com/flmaximwang/Magpie-Tunnel/releases/tag/v1.3.0)），本地下载后校验 checksum OK、plist 1.3.0/build 6、`LSMinimumSystemVersion` 12.0、lipo 双架构、`codesign --verify --deep --strict` 通过、`--smoke-test` 正常。
 - 仍未覆盖：深色宿主下的浅色分支可以自动验证（`NSRequiresAquaSystemAppearance=YES`），**浅色宿主下的深色分支**无法自动强制，需人工切换系统外观后复验。

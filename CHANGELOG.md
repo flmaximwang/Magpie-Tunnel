@@ -2,6 +2,23 @@
 
 本项目的所有显著变更记录在此。格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本遵循 [SemVer](https://semver.org/lang/zh-CN/)。
 
+## [未发布]
+
+### 新增
+
+- **从 magpie 专用升级为通用 SSH WebUI 隧道**：目标配置新增可选的第 6 字段「打开地址」（URL 模板），`{port}`/`{key}` 分别展开为本机端口与编码后的密钥，因此同一个守护可以转发 Jupyter、MetaCubeXD、Grafana 等任意远端 loopback HTTP 服务。配置窗口也新增这一行输入并带校验（必须以 `http(s)://` 开头且含 `{port}`）。
+- 配置窗口的字段问题提示增至 5 行，覆盖新增的打开地址校验。
+
+### 变更
+
+- Swift Package 内部命名去掉 magpie：模块 `MagpieTunnelCore/Daemon/Status` → `WebUITunnelCore/Daemon/Status`，可执行 `magpie-tunneld` → `webui-tunneld`，`.app` 显示名与产物为 `WebUI-Tunnel.app`，日志与状态文案去掉「magpie 隧道」字样。
+- 运行期环境变量仍为 `MAGPIE_TUNNEL_CONFIG/STATUS_DIR/LOG_DIR/LOCK_DIR/SSH_BIN`：生产守护、既有脚本与隔离验收流程都依赖这些名字。只有构建脚本的版本变量改为 `WEBUI_TUNNEL_VERSION/BUILD/UNIVERSAL`。
+
+### 兼容性（升级无感）
+
+- 旧格式（4/5 字段）逐字节照旧：`confLine` 只在实际使用模板时才追加第 6 段；空 key 仍保留行尾 `|`。
+- bundle ID（`com.maxim.magpie-web-tunnel`）、配置目录 `~/Library/Application Support/MagpieWebTunnel`、状态文件格式、日志文件名 `magpie-web-tunnel*.log`、`?k=` 参数名全部不变。
+
 ## [1.3.1] - 2026-11-22
 
 ### 变更
@@ -16,12 +33,12 @@
 
 ### 新增
 
-- **菜单栏弹出面板取代原生下拉菜单**：顶部一行连接概况（如「2 条隧道，全部已连接」），中间每条隧道一行 —— 彩色圆点 + 名字 + 「打开 Magpie」/「复制链接」（仅在已连接时可用），第二行是状态与 `127.0.0.1:<端口>`，未连接时附带简短原因。底部是「隧道配置」「隧道日志」入口与「更多」（重启全部隧道 / 退出）。
+- **菜单栏弹出面板取代原生下拉菜单**：顶部一行连接概况（如「2 条隧道，全部已连接」），中间每条隧道一行 —— 彩色圆点 + 名字 + 「打开页面」/「复制链接」（仅在已连接时可用），第二行是状态与 `127.0.0.1:<端口>`，未连接时附带简短原因。底部是「隧道配置」「隧道日志」入口与「更多」（重启全部隧道 / 退出）。
 - **隧道配置窗口**（应用内，列表 + 表单）：新增、编辑、删除与撤销删除、删除清单确认、Web 密钥默认遮挡可显示、字段级校验。编辑全部留在草稿里，「保存并应用」一次校验全部并原子写入，保留原有注释与空行；坏行按行号列出原因并可原地修正。文件被外部改动时保留草稿、提示冲突并要求重新载入。保存结果与应用结果分开反馈：收到守护确认才显示「已应用」，10 秒未确认显示「配置已保存，尚未确认应用」。
 - **隧道日志窗口**（应用内）：默认应用日志，可切到单条隧道的 SSH 日志；打开即定位最新并实时跟随，向上滚动暂停、点「跳到最新」恢复；支持搜索已加载内容与复制；轮转后继续读取。
 - **即时差量应用**：保存后 App 写 `reload.request`（请求 id + 内容摘要），守护每 0.25s 扫描并立刻 apply，用 `reload.ack` 回执实际应用的摘要与目标数。未变化的隧道完全不重启。
 - 状态新增「连接中」，与「未连接（附原因）」「状态未知」区分；配置错误（坏行）与连接断开分开显示。
-- 对外名称统一为 `Magpie-WebUI-Tunnel`（显示名、`.app`、README、发布 ZIP 与 Release 标题）；bundle ID、配置/日志路径、最低 macOS 12.0 均不变。
+- 对外名称统一为 `WebUI-Tunnel`（显示名、`.app`、README、发布 ZIP 与 Release 标题）；bundle ID、配置/日志路径、最低 macOS 12.0 均不变。
 
 ### 变更（行为差异，升级前请读）
 
@@ -35,7 +52,7 @@
 
 ### 升级
 
-- **从 `Magpie Web 隧道.app` 及更早版本升级**：先退出旧版应用，确认 `pgrep -f 'magpie-web-tunnel|magpie-tunneld'` 无输出，把旧 `.app` 手动拖进废纸篓，再装新版 `Magpie-WebUI-Tunnel.app`。安装脚本不探测、不迁移、不删除旧应用，只在发现残留进程时打印提示。
+- **从 `Magpie Web 隧道.app` 及更早版本升级**：先退出旧版应用，确认 `pgrep -f 'magpie-web-tunnel|webui-tunneld'` 无输出，把旧 `.app` 手动拖进废纸篓，再装新版 `WebUI-Tunnel.app`。安装脚本不探测、不迁移、不删除旧应用，只在发现残留进程时打印提示。
 - 配置、日志、状态文件原地复用，无需迁移。
 
 ## [1.2.1] - 2026-11-21
@@ -66,7 +83,7 @@
 
 ### 变更
 
-- **两个 App 合成一个**：`Magpie Web 隧道.app` 现在同时是菜单栏入口和隧道守护的宿主。`Contents/MacOS/MagpieTunnelStatus` 是 `CFBundleExecutable`，包内 `magpie-tunneld` 由它拉起；打开 App 即启动隧道（已在跑则不动），菜单「重启隧道守护」= 先停再起，退出菜单栏不杀守护、隧道继续跑。`Magpie Tunnel Status.app` 不再构建。
+- **两个 App 合成一个**：`Magpie Web 隧道.app` 现在同时是菜单栏入口和隧道守护的宿主。`Contents/MacOS/WebUITunnelStatus` 是 `CFBundleExecutable`，包内 `webui-tunneld` 由它拉起；打开 App 即启动隧道（已在跑则不动），菜单「重启隧道守护」= 先停再起，退出菜单栏不杀守护、隧道继续跑。`Magpie Tunnel Status.app` 不再构建。
 - **菜单栏图标从 emoji 换成模板图**：`🔗` / `🔗⃠` 退役。新图标是一只栖在隧道拱门上的喜鹊，尾羽贯穿门洞表示全部就绪、尾羽在门洞中断开表示有异常。图标为 Template Image（黑 + alpha），自动适配浅色/深色菜单栏与选中高亮；无障碍标签同步为「magpie 隧道：全部就绪 / 有隧道异常」。
 - **Finder 图标重画**：浅灰圆角底 + 石墨拱门 + 黑背白腹的喜鹊 + 蓝绿虹彩尾羽，与菜单栏图标共用同一套轮廓。
 - 图标有了可复现的构建链：`resources/icon/*.svg` → `./scripts/build-icon.sh` → `resources/AppIcon.icns` + `resources/icon/MenuIcon-*.png`（生成物已提交，CI 不需要 rsvg-convert）。
@@ -85,7 +102,7 @@
 ### 升级
 
 - `./scripts/build-apps.sh && ./scripts/install-apps.sh --force`，然后打开 `Magpie Web 隧道.app`。
-- 首次启动会把旧的 bash 守护替换掉：先停旧进程（其 EXIT trap 会清掉 ssh 子进程），再由新 App 拉起包内 `magpie-tunneld`；`targets.conf`、`status/`、日志文件原地复用。
+- 首次启动会把旧的 bash 守护替换掉：先停旧进程（其 EXIT trap 会清掉 ssh 子进程），再由新 App 拉起包内 `webui-tunneld`；`targets.conf`、`status/`、日志文件原地复用。
 - 旧的 `Magpie Tunnel Status.app` 与它的登录项可以删除（安装脚本会提示路径；登录项用 `系统设置 → 通用 → 登录项` 移除）。
 - 最低系统版本从 macOS 12 起（此前的 `LSMinimumSystemVersion` 写的是 11.0，但二进制实际 `minos` 一直是 12.0，二者现已对齐）。
 
@@ -95,13 +112,13 @@
 
 ### 新增
 
-- **MagpieTunnelCore 核心库**：`TargetsParser`（targets.conf 解析/序列化，保留注释空行、坏行诊断）、`TunnelURLBuilder`（`?k=` URL 不变量）、`StatusStore`（原子写一行状态）、`RotatingFileLogger`（>2MB 轮转 `.1`）、`SingleInstanceLock`（flock + 旧版目录锁识别）、`TCPProbe`（非阻塞 connect 探测）、`TunnelPaths`（路径常量 + `MAGPIE_TUNNEL_*` 环境覆盖）
-- **magpie-tunneld 隧道守护**（打包为 `Magpie Web 隧道.app`，替代 bash 版）
+- **WebUITunnelCore 核心库**：`TargetsParser`（targets.conf 解析/序列化，保留注释空行、坏行诊断）、`TunnelURLBuilder`（`?k=` URL 不变量）、`StatusStore`（原子写一行状态）、`RotatingFileLogger`（>2MB 轮转 `.1`）、`SingleInstanceLock`（flock + 旧版目录锁识别）、`TCPProbe`（非阻塞 connect 探测）、`TunnelPaths`（路径常量 + `MAGPIE_TUNNEL_*` 环境覆盖）
+- **webui-tunneld 隧道守护**（打包为 `Magpie Web 隧道.app`，替代 bash 版）
   - ssh 参数与旧版逐字节一致的硬化配置（BatchMode/ExitOnForwardFailure/KeepAlive 等）
   - 每目标独立监督线程：spawn → TCP 就绪探测 → 状态文件 → 断线 `ssh 断开 rc=<n>` → 指数退避重连（5s 起、×2、上限 60s；稳定运行 60s 后重置）
   - **差量热重载**：20s 周期按名字 diff，未变化且健康的隧道不再被重启（旧版每次全量重启）
   - 优雅退出：SIGTERM/SIGINT 杀整棵子进程组，无 PPID=1 孤儿；单实例 flock 锁，识别并尊重旧版 `tunnel.lock` 目录锁
-- **MagpieTunnelStatus 菜单栏 App**（`Magpie Tunnel Status.app`）
+- **WebUITunnelStatus 菜单栏 App**（`Magpie Tunnel Status.app`）
   - 🔗 全部就绪 / 🔗⃠ 降级图标；摘要 `magpie 隧道 X/Y`；每目标 `✓/✗ 名字 localhost:端口`
   - 子菜单：打开 magpie / 复制链接 / 完整 URL；操作：刷新 / 编辑目标配置 / 打开隧道日志 / 重启隧道守护 / 退出菜单栏（隧道继续跑）
   - `--smoke-test` 无头模式与 CLI/env 路径覆盖，可在 CI 验证渲染
