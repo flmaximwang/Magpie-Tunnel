@@ -5,7 +5,7 @@ import WebUITunnelCore
 /// `PanelStateBuilder`/`StatusViewModel`; this layer renders the status item,
 /// owns the panel popover and the two reusable windows, and runs the app +
 /// daemon lifecycle.
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var statusItem: NSStatusItem?
     private let viewModel: StatusViewModel
     private let refreshInterval: TimeInterval
@@ -14,6 +14,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var lastIconState: MenuIconState?
     private var popover: NSPopover?
     private var panel: PanelViewController?
+    private var popoverEventMonitors: [Any] = []
+    private var popoverResignObserver: NSObjectProtocol?
 
     private var configWindow: ConfigWindowController?
     private var logWindow: LogWindowController?
@@ -65,6 +67,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         refreshTimer?.invalidate()
+        removePopoverEventMonitors()
         // Belt and braces: the daemon also watches this PID, but a clean quit
         // must leave nothing behind even if that watchdog raced us.
         daemon.stopSynchronously()
@@ -96,11 +99,92 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let button = statusItem?.button else { return }
         let controller = PanelViewController(viewModel: viewModel, actions: panelActions())
         let popover = NSPopover()
-        popover.behavior = .transient
+        // We dismiss on clicks outside the popover ourselves (see below). The
+        // transient mode alone does not fire while this LSUIElement app is
+        // inactive, so clicking the desktop or another app would leave the
+        // panel open until the status item was clicked a second time.
+        popover.behavior = .applicationDefined
+        popover.delegate = self
         popover.contentViewController = controller
+        NSApp.activate(ignoringOtherApps: true)
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         self.popover = popover
         self.panel = controller
+        installPopoverEventMonitors(for: popover, button: button)
+    }
+
+    // MARK: - popover dismissal
+
+    private func installPopoverEventMonitors(for popover: NSPopover, button: NSStatusBarButton) {
+        removePopoverEventMonitors()
+        let popoverWindow = popover.contentViewController?.view.window
+        let statusWindow = button.window
+        let mouseEvents: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+
+        // Clicks inside this app: ignore the popover itself and the status
+        // item's own button (that click is handled by togglePanel). Any other
+        // window in the app counts as outside.
+        if let local = NSEvent.addLocalMonitorForEvents(matching: mouseEvents, handler: { [weak self] event in
+            if event.window === popoverWindow || event.window === statusWindow {
+                return event
+            }
+            self?.closePopoverFromOutsideClick()
+            return event
+        }) {
+            popoverEventMonitors.append(local)
+        }
+
+        // Clicks delivered to any other app (desktop, Finder, another menu bar
+        // item, another window). Global mouse monitors do not need accessibility
+        // permission and are removed when the popover closes.
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: mouseEvents, handler: { [weak self] _ in
+            DispatchQueue.main.async { self?.closePopoverFromOutsideClick() }
+        }) {
+            popoverEventMonitors.append(global)
+        }
+
+        if let key = NSEvent.addLocalMonitorForEvents(matching: [.keyDown], handler: { [weak self] event in
+            if event.keyCode == 53 {
+                self?.closePopoverFromOutsideClick()
+                return nil
+            }
+            return event
+        }) {
+            popoverEventMonitors.append(key)
+        }
+
+        // Cmd-Tab, Mission Control and other activations that lose focus
+        // without a mouse-down inside this app.
+        popoverResignObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didResignActiveNotification,
+            object: NSApp,
+            queue: .main
+        ) { [weak self] _ in
+            self?.closePopoverFromOutsideClick()
+        }
+    }
+
+    private func removePopoverEventMonitors() {
+        for monitor in popoverEventMonitors {
+            NSEvent.removeMonitor(monitor)
+        }
+        popoverEventMonitors.removeAll()
+        if let observer = popoverResignObserver {
+            NotificationCenter.default.removeObserver(observer)
+            popoverResignObserver = nil
+        }
+    }
+
+    private func closePopoverFromOutsideClick() {
+        guard let popover, popover.isShown else { return }
+        popover.performClose(nil)
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        guard let closed = notification.object as? NSPopover, closed === popover else { return }
+        removePopoverEventMonitors()
+        popover = nil
+        panel = nil
     }
 
     private func panelActions() -> PanelActions {

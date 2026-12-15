@@ -2,7 +2,7 @@
 
 本项目的所有显著变更记录在此。格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本遵循 [SemVer](https://semver.org/lang/zh-CN/)。
 
-## [未发布]
+## [1.4.0] - 2026-12-15
 
 ### 新增
 
@@ -16,6 +16,11 @@
 
 - Swift Package 内部命名去掉 magpie：模块 `MagpieTunnelCore/Daemon/Status` → `WebUITunnelCore/Daemon/Status`，可执行 `magpie-tunneld` → `webui-tunneld`，`.app` 显示名与产物为 `WebUI-Tunnel.app`，日志与状态文案去掉「magpie 隧道」字样。
 - 运行期环境变量仍为 `MAGPIE_TUNNEL_CONFIG/STATUS_DIR/LOG_DIR/LOCK_DIR/SSH_BIN`：生产守护、既有脚本与隔离验收流程都依赖这些名字。只有构建脚本的版本变量改为 `WEBUI_TUNNEL_VERSION/BUILD/UNIVERSAL`。
+- `CFBundleVersion` 7 → 8。
+
+### 修复
+
+- **菜单栏面板点击外部立即收起**：修复 `LSUIElement` 模式下点击桌面或其他 App 不会自动关闭面板、必须再点一次菜单栏图标的问题；现在点击面板外任意位置、按 Esc 或 App 失焦都会立刻关闭面板，点击面板内部与菜单栏图标切换保持原有行为。
 
 ### 兼容性（升级无感）
 
