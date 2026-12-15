@@ -1,7 +1,7 @@
 import Foundation
 import WebUITunnelCore
 
-/// The six editable fields of one tunnel, kept as *strings*.
+/// The editable fields of one tunnel, kept as *strings*.
 ///
 /// Strings rather than `Int` because a half-typed port is a normal editing
 /// state: the form must be able to hold "34" without the row exploding into a
@@ -15,17 +15,19 @@ struct TunnelForm: Equatable {
     var webKey: String = ""
     /// Optional URL template; empty means the legacy magpie URL.
     var urlTemplate: String = ""
+    var type: TunnelType = .webUI
 
     init() {}
 
     init(name: String, localPort: String, sshTarget: String, remotePort: String,
-         webKey: String, urlTemplate: String = "") {
+         webKey: String, urlTemplate: String = "", type: TunnelType = .webUI) {
         self.name = name
         self.localPort = localPort
         self.sshTarget = sshTarget
         self.remotePort = remotePort
         self.webKey = webKey
         self.urlTemplate = urlTemplate
+        self.type = type
     }
 
     init(target: TargetConfig) {
@@ -35,6 +37,7 @@ struct TunnelForm: Equatable {
         remotePort = String(target.remotePort)
         webKey = target.webKey
         urlTemplate = target.urlTemplate
+        type = target.type
     }
 
     var trimmedName: String { name.trimmingCharacters(in: .whitespaces) }
@@ -53,7 +56,8 @@ struct TunnelForm: Equatable {
                      sshTarget: trimmedSSH,
                      remotePort: remotePortValue ?? 0,
                      webKey: webKey.trimmingCharacters(in: .whitespaces),
-                     urlTemplate: urlTemplate.trimmingCharacters(in: .whitespaces))
+                     urlTemplate: urlTemplate.trimmingCharacters(in: .whitespaces),
+                     type: type)
     }
 
     /// Server-side message for a port that is not a number at all.
@@ -168,9 +172,12 @@ final class ConfigEditorModel {
         draft.rows.map { row in
             switch row.kind {
             case .target(let target):
+                let subtitle = target.type == .background
+                    ? "127.0.0.1:\(target.localPort) · 后台"
+                    : "127.0.0.1:\(target.localPort)"
                 return EditorRow(id: row.id, lineNumber: row.sourceLine,
                                  title: target.name,
-                                 subtitle: "127.0.0.1:\(target.localPort)",
+                                 subtitle: subtitle,
                                  isBroken: false)
             case .broken(let reason):
                 return EditorRow(id: row.id, lineNumber: row.sourceLine,
@@ -303,6 +310,17 @@ final class ConfigEditorModel {
         }
         guard let removed = draft.remove(id: id) else { return false }
         undoState = (row: removed.row, index: removed.index, deletedName: deletedName)
+        isDirty = true
+        return true
+    }
+
+    func canMoveUp(id: UUID) -> Bool { draft.canMove(id: id, offset: -1) }
+    func canMoveDown(id: UUID) -> Bool { draft.canMove(id: id, offset: 1) }
+
+    /// Move one row up (-1) or down (+1), keeping the selection on it.
+    @discardableResult
+    func move(id: UUID, offset: Int) -> Bool {
+        guard draft.move(id: id, offset: offset) else { return false }
         isDirty = true
         return true
     }

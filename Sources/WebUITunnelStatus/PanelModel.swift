@@ -47,15 +47,23 @@ enum TunnelConnectionState: Equatable {
     }
 }
 
-/// One tunnel row: name, local port and state, in config-file order.
+/// One tunnel row: name, local port, state and type, in config-file order.
 struct TunnelRow: Equatable {
     let name: String
     let localPort: Int
     let state: TunnelConnectionState
     let url: String
+    let type: TunnelType
 
-    /// Both row actions (open / copy) exist only for a connected tunnel.
+    /// Counted as connected regardless of type.
     var isConnectable: Bool { state == .connected }
+
+    /// Only Web UI tunnels get the browser actions; Background tunnels never
+    /// show "打开页面"/"复制链接" at all.
+    var showsBrowserActions: Bool { type == .webUI }
+
+    /// Whether the browser actions are actually enabled.
+    var canOpenInBrowser: Bool { showsBrowserActions && state == .connected }
 
     var portText: String { "127.0.0.1:\(localPort)" }
 
@@ -181,7 +189,8 @@ enum PanelStateBuilder {
             TunnelRow(name: target.name,
                       localPort: target.localPort,
                       state: .from(statuses[target.name]),
-                      url: TunnelURLBuilder.url(for: target))
+                      url: TunnelURLBuilder.url(for: target),
+                      type: target.type)
         }
         return PanelState(rows: rows, configError: configError, configDiagnostics: diagnostics)
     }

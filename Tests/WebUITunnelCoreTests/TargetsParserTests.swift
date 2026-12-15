@@ -107,8 +107,46 @@ final class TargetsParserTests: XCTestCase {
 
     func testTooFewAndTooManyFields() {
         XCTAssertFalse(TargetsParser.parse("only|three|fields\n").diagnostics.isEmpty)
-        // 7 fields is one too many; 6 is legal since the URL template exists.
-        XCTAssertFalse(TargetsParser.parse("a|20001|h|3430|k|t|extra\n").diagnostics.isEmpty)
+        // 7 fields is legal (the 7th is the tunnel type); 8 is one too many.
+        XCTAssertTrue(TargetsParser.parse("a|20001|h|3430|k||background\n").diagnostics.isEmpty)
+        XCTAssertFalse(TargetsParser.parse("a|20001|h|3430|k||background|extra\n").diagnostics.isEmpty)
+    }
+
+    // MARK: - tunnel type (7th field)
+
+    func testLegacyRowDefaultsToWebUI() {
+        let parsed = TargetsParser.parse("a|20001|h|3430|\n")
+        XCTAssertEqual(parsed.targets[0].type, .webUI)
+        XCTAssertEqual(parsed.targets[0].confLine, "a|20001|h|3430|")
+    }
+
+    func testSevenFieldRowCarriesBackgroundType() {
+        let parsed = TargetsParser.parse("svc|20001|h|3430|||background\n")
+        XCTAssertEqual(parsed.diagnostics, [])
+        XCTAssertEqual(parsed.targets[0].type, .background)
+        XCTAssertEqual(parsed.targets[0].confLine, "svc|20001|h|3430|||background")
+    }
+
+    func testExplicitWebUITypeRoundTrips() {
+        let parsed = TargetsParser.parse("svc|20001|h|3430|k|http://127.0.0.1:{port}/|webui\n")
+        XCTAssertEqual(parsed.diagnostics, [])
+        XCTAssertEqual(parsed.targets[0].type, .webUI)
+        XCTAssertEqual(parsed.targets[0].confLine,
+                       "svc|20001|h|3430|k|http://127.0.0.1:{port}/")
+    }
+
+    func testUnknownTunnelTypeRejected() {
+        let parsed = TargetsParser.parse("svc|20001|h|3430|||daemon\n")
+        XCTAssertTrue(parsed.targets.isEmpty)
+        XCTAssertEqual(parsed.diagnostics.count, 1)
+        XCTAssertTrue(parsed.diagnostics[0].contains("类型"))
+    }
+
+    func testBackgroundRowIgnoresTemplateValidation() {
+        // A background tunnel has no browser URL, so a non-URL template field is irrelevant.
+        let parsed = TargetsParser.parse("svc|20001|h|3430||not-a-url|background\n")
+        XCTAssertEqual(parsed.diagnostics, [])
+        XCTAssertEqual(parsed.targets[0].type, .background)
     }
 
     // MARK: - generic WebUI rows (6th field = URL template)

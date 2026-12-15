@@ -419,18 +419,28 @@ final class TunnelRowView: NSView {
         nameLabel.lineBreakMode = .byTruncatingTail
         nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        let url = row.url
-        let openButton = ClosureButton(title: "打开页面",
-                                       font: .systemFont(ofSize: 11),
-                                       enabled: row.isConnectable) { actions.openTunnel(url) }
-        let copyButton = ClosureButton(title: "复制链接",
-                                       font: .systemFont(ofSize: 11),
-                                       enabled: row.isConnectable) { actions.copyTunnel(url) }
-        for button in [openButton, copyButton] {
-            button.contentTintColor = row.isConnectable ? .controlAccentColor : .tertiaryLabelColor
+        var topItems: [NSView] = [dot, nameLabel]
+        if row.showsBrowserActions {
+            let url = row.url
+            let openButton = ClosureButton(title: "打开页面",
+                                           font: .systemFont(ofSize: 11),
+                                           enabled: row.canOpenInBrowser) { actions.openTunnel(url) }
+            let copyButton = ClosureButton(title: "复制链接",
+                                           font: .systemFont(ofSize: 11),
+                                           enabled: row.canOpenInBrowser) { actions.copyTunnel(url) }
+            for button in [openButton, copyButton] {
+                button.contentTintColor = row.canOpenInBrowser ? .controlAccentColor : .tertiaryLabelColor
+            }
+            topItems += [NSView(), openButton, copyButton]
+        } else {
+            let backgroundLabel = NSTextField(labelWithString: "后台")
+            backgroundLabel.font = .systemFont(ofSize: 10)
+            backgroundLabel.textColor = .secondaryLabelColor
+            backgroundLabel.setContentHuggingPriority(.required, for: .horizontal)
+            topItems += [backgroundLabel, NSView()]
         }
 
-        let topLine = NSStackView(views: [dot, nameLabel, NSView(), openButton, copyButton])
+        let topLine = NSStackView(views: topItems)
         topLine.orientation = .horizontal
         topLine.alignment = .centerY
         topLine.spacing = 6

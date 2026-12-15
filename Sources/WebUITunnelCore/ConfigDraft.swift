@@ -165,6 +165,47 @@ public struct ConfigDraft: Equatable {
         _ = remove(id: id)
     }
 
+    // MARK: - ordering
+
+    /// Whether a row can move by `offset` positions among the editable rows
+    /// (-1 = up, +1 = down).
+    ///
+    /// Comments and blank lines are not reordered themselves; the two rows
+    /// exchange the slots they occupy, so the preserved lines stay verbatim in
+    /// the same place in the file.
+    public func canMove(id: UUID, offset: Int) -> Bool {
+        guard let index = stored.firstIndex(where: {
+            if case .row(let row) = $0 { return row.id == id }
+            return false
+        }) else { return false }
+        let rowIndices = stored.indices.filter {
+            if case .row = stored[$0] { return true }
+            return false
+        }
+        guard let position = rowIndices.firstIndex(of: index) else { return false }
+        let destination = position + offset
+        return destination >= 0 && destination < rowIndices.count
+    }
+
+    /// Swap a row with the neighbouring row one step up/down. Returns false
+    /// when the row is missing or already at the edge of its direction.
+    @discardableResult
+    public mutating func move(id: UUID, offset: Int) -> Bool {
+        guard offset != 0, canMove(id: id, offset: offset) else { return false }
+        let index = stored.firstIndex(where: {
+            if case .row(let row) = $0 { return row.id == id }
+            return false
+        })!
+        let rowIndices = stored.indices.filter {
+            if case .row = stored[$0] { return true }
+            return false
+        }
+        let position = rowIndices.firstIndex(of: index)!
+        stored.swapAt(index, rowIndices[position + offset])
+        renumberSourceLines()
+        return true
+    }
+
     /// Fill an empty draft with the built-in default targets.
     public mutating func useBuiltInDefaults() {
         for target in TargetConfig.builtInDefaults {
@@ -245,7 +286,7 @@ public struct ConfigDraft: Equatable {
         }
 
         let template = target.urlTemplate.trimmingCharacters(in: .whitespaces)
-        if !template.isEmpty {
+        if !template.isEmpty && target.type == .webUI {
             if !template.hasPrefix("http://") && !template.hasPrefix("https://") {
                 result.urlTemplate = "打开地址要以 http:// 或 https:// 开头"
             } else if !template.contains("{port}") && !template.contains("{key}") {

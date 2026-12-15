@@ -306,6 +306,47 @@ final class ConfigDraftTests: XCTestCase {
         XCTAssertTrue(ConfigDraft.from(text: sampleText).blockingProblems().isEmpty)
     }
 
+    // MARK: - ordering
+
+    func testMoveRowSwapsWithAdjacentRowAndKeepsCommentsInPlace() {
+        let text = "# head\nalpha|3430|user@host-a|443|\n# middle\nbeta|3431|user@host-b|443|\n"
+        var draft = ConfigDraft.from(text: text)
+        let alphaID = draft.rows[0].id
+        let betaID = draft.rows[1].id
+
+        XCTAssertFalse(draft.canMove(id: alphaID, offset: -1), "第一行不能再上移")
+        XCTAssertTrue(draft.canMove(id: alphaID, offset: 1))
+        XCTAssertTrue(draft.canMove(id: betaID, offset: -1))
+        XCTAssertFalse(draft.canMove(id: betaID, offset: 1), "最后一行不能再下移")
+
+        XCTAssertTrue(draft.move(id: betaID, offset: -1))
+        XCTAssertEqual(draft.targets.map(\.name), ["beta", "alpha"])
+        XCTAssertEqual(draft.rows.map(\.sourceLine), [2, 4], "换位后行号应重新编号")
+        XCTAssertEqual(draft.preservedLineCount, 2, "注释应原样保留")
+        XCTAssertEqual(draft.serialize(),
+                       "# head\nbeta|3431|user@host-b|443|\n# middle\nalpha|3430|user@host-a|443|\n",
+                       "两行交换槽位，注释位置不变")
+
+        XCTAssertTrue(draft.move(id: alphaID, offset: -1))
+        XCTAssertEqual(draft.targets.map(\.name), ["alpha", "beta"])
+        XCTAssertFalse(draft.move(id: betaID, offset: 1), "越界移动应失败且不改内容")
+        XCTAssertFalse(draft.move(id: UUID(), offset: -1), "不存在的行不能移动")
+        XCTAssertFalse(draft.move(id: alphaID, offset: 0), "零偏移应被拒绝")
+    }
+
+    func testMovingABrokenRowRenumbersItsReason() {
+        var draft = ConfigDraft.from(text: "alpha|3430|user@host-a|443|\nbad\n")
+        let brokenID = draft.rows[1].id
+        XCTAssertTrue(draft.move(id: brokenID, offset: -1))
+        XCTAssertEqual(draft.rows.map(\.sourceLine), [1, 2])
+        if case .broken(let reason) = draft.rows[0].kind {
+            XCTAssertTrue(reason.contains("第 1 行"), reason)
+        } else {
+            XCTFail("坏行移动后仍是坏行")
+        }
+        XCTAssertEqual(draft.unresolvedBrokenRows[0].sourceLine, 1)
+    }
+
     // MARK: - save
 
     func testSavedTextIsExactlySerialized() throws {

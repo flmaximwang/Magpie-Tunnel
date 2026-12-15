@@ -67,6 +67,45 @@ final class PanelViewControllerTests: XCTestCase {
         XCTAssertEqual(restartButton.normalTintColor, .secondaryLabelColor)
     }
 
+    private func buttons(in view: NSView) -> [NSButton] {
+        var result: [NSButton] = []
+        if let button = view as? NSButton { result.append(button) }
+        for subview in view.subviews { result += buttons(in: subview) }
+        return result
+    }
+
+    private func labels(in view: NSView) -> [String] {
+        var result: [String] = []
+        if let field = view as? NSTextField { result.append(field.stringValue) }
+        for subview in view.subviews { result += labels(in: subview) }
+        return result
+    }
+
+    func testBackgroundRowHasNoOpenOrCopyButtons() throws {
+        try "ui|3430|user@host|443|\ndb|3432|user@host|5432|||background\n".write(
+            toFile: workDir + "/targets.conf",
+            atomically: true,
+            encoding: .utf8
+        )
+        try "up|1700000000|port=3430\n".write(
+            toFile: workDir + "/status/ui", atomically: true, encoding: .utf8
+        )
+        try "up|1700000000|port=3432\n".write(
+            toFile: workDir + "/status/db", atomically: true, encoding: .utf8
+        )
+        let vc = makeController()
+        vc.refresh()
+
+        let allButtons = buttons(in: vc.view)
+        let openButtons = allButtons.filter { $0.title == "打开页面" }
+        let copyButtons = allButtons.filter { $0.title == "复制链接" }
+        XCTAssertEqual(openButtons.count, 1, "只有 Web UI 隧道有打开页面按钮")
+        XCTAssertEqual(copyButtons.count, 1, "只有 Web UI 隧道有复制链接按钮")
+        XCTAssertTrue(openButtons[0].isEnabled)
+        XCTAssertTrue(copyButtons[0].isEnabled)
+        XCTAssertTrue(labels(in: vc.view).contains("后台"), "后台隧道应显示后台标识")
+    }
+
     func testRestartButtonDisabledWhenConfigurationBroken() throws {
         try "broken-line\n".write(
             toFile: workDir + "/targets.conf",

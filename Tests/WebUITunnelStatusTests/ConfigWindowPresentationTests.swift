@@ -42,6 +42,32 @@ final class ConfigWindowPresentationTests: XCTestCase {
 
     // MARK: - when reconciliation runs at all
 
+    private func popUpButtons(in view: NSView) -> [NSPopUpButton] {
+        var result: [NSPopUpButton] = []
+        if let popup = view as? NSPopUpButton { result.append(popup) }
+        for subview in view.subviews { result += popUpButtons(in: subview) }
+        return result
+    }
+
+    func testCurrentFormCarriesSelectedTunnelType() throws {
+        _ = NSApplication.shared
+        try "alpha|3430|user@host-a|443|\n".write(toFile: configPath, atomically: false, encoding: .utf8)
+        let paths = TunnelPaths(configPath: configPath,
+                                statusDirectory: workDir + "/status",
+                                logDirectory: workDir + "/logs",
+                                lockDirectory: workDir + "/lock",
+                                sshBinary: "/usr/bin/ssh")
+        let controller = ConfigWindowController(paths: paths, daemon: DaemonController(paths: paths),
+                                                onSaved: {})
+        let popup = try XCTUnwrap(popUpButtons(in: XCTUnwrap(controller.window?.contentView)).first)
+        XCTAssertEqual(controller.currentForm().type, .webUI)
+
+        popup.selectItem(at: try XCTUnwrap(TunnelType.allCases.firstIndex(of: .background)))
+        XCTAssertEqual(popup.titleOfSelectedItem, "Background")
+        XCTAssertEqual(controller.currentForm().type, .background,
+                       "表单必须读取当前选中的隧道类型，否则保存时类型会被重置回 Web UI")
+    }
+
     func testOnlyAClosedOrMinimizedWindowIsReconciled() {
         XCTAssertTrue(ConfigWindowController.needsPresentationReconciliation(isVisible: false,
                                                                             isMiniaturized: false),

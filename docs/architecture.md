@@ -16,12 +16,12 @@ targets.conf ──解析──▶ [TargetConfig] ──守护进程 webui-tunne
 
 ```text
 Sources/WebUITunnelCore/        # 核心库（全部纯逻辑，可测）
-├── TargetConfig.swift           #   name|lport|ssh|rport|key|urlTemplate 六元组；builtInDefaults
+├── TargetConfig.swift           #   name|lport|ssh|rport|key|urlTemplate|type；builtInDefaults
 ├── TargetsParser.swift          #   解析/序列化 targets.conf：保留注释与空行、诊断坏行
 ├── TunnelURLBuilder.swift       #   模板（{port}/{key}）优先，否则 http://127.0.0.1:<p>/?k=<key>（绝不 ?key=）
 ├── ConfigDocument.swift         #   逐行解析 targets.conf：保留注释/空行，坏行带行号与原因
 │                                #   行级校验 parseRow：守护与配置窗口共用同一套规则
-├── ConfigDraft.swift            #   配置窗口的草稿模型：增/改/删/撤销删除、字段级校验、
+├── ConfigDraft.swift            #   配置窗口的草稿模型：增/改/删/撤销删除/移动顺序、字段级校验、
 │                                #   保存前阻断检查、保留注释的序列化
 ├── ConfigFile.swift             #   配置文件快照（inode+size+mtime）与 tmp+rename 原子写
 ├── ReloadCoordinator.swift      #   App↔守护的即时重读会合点：reload.request / reload.ack

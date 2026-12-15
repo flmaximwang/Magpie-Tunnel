@@ -106,6 +106,29 @@ final class PanelModelTests: XCTestCase {
         XCTAssertEqual(state.subtitle, "1 条隧道，0 条已连接")
     }
 
+    func testBackgroundTunnelNeverOffersBrowserActions() {
+        let background = TargetConfig(name: "db", localPort: 3432, sshTarget: "user@host",
+                                      remotePort: 5432, type: .background)
+        let state = PanelStateBuilder.build(targets: [background],
+                                            statuses: statuses(up: ["db"]))
+        let row = state.rows[0]
+        XCTAssertEqual(row.state, .connected)
+        XCTAssertFalse(row.showsBrowserActions)
+        XCTAssertFalse(row.canOpenInBrowser)
+        XCTAssertTrue(row.isConnectable, "后台隧道已连接仍计入已连接数")
+    }
+
+    func testWebUITunnelOffersBrowserActionsOnlyWhenConnected() {
+        let webui = TargetConfig(name: "ui", localPort: 3430, sshTarget: "user@host",
+                                 remotePort: 3430, type: .webUI)
+        let connected = PanelStateBuilder.build(targets: [webui], statuses: statuses(up: ["ui"]))
+        XCTAssertTrue(connected.rows[0].showsBrowserActions)
+        XCTAssertTrue(connected.rows[0].canOpenInBrowser)
+        let unknown = PanelStateBuilder.build(targets: [webui], statuses: [:])
+        XCTAssertTrue(unknown.rows[0].showsBrowserActions)
+        XCTAssertFalse(unknown.rows[0].canOpenInBrowser)
+    }
+
     func testConfigOrderIsPreserved() {
         let targets = [target("zeta", port: 3500), target("alpha", port: 3501), target("mid", port: 3502)]
         let state = PanelStateBuilder.build(targets: targets,

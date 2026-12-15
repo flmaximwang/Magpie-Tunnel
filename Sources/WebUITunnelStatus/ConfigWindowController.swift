@@ -21,11 +21,14 @@ final class ConfigWindowController: NSWindowController, NSWindowDelegate {
 
     // form fields
     private let nameField = NSTextField()
+    private let typePopup = NSPopUpButton()
     private let localPortField = NSTextField()
     private let sshTargetField = NSTextField()
     private let remotePortField = NSTextField()
     private let webKeyField = NSSecureTextField()
     private let urlTemplateField = NSTextField()
+    /// Controls that only apply to Web UI tunnels and are hidden for Background.
+    private var webUIOnlyViews: [NSView] = []
     private let showKeyButton = NSButton()
     private let keyVisibleField = NSTextField()
     private var keyIsVisible = false
@@ -37,6 +40,8 @@ final class ConfigWindowController: NSWindowController, NSWindowDelegate {
     private let brokenLineField = NSTextField()
     private let formTitleLabel = NSTextField(labelWithString: "")
     private let deleteButton = NSButton()
+    private let moveUpButton = NSButton()
+    private let moveDownButton = NSButton()
 
     private var selectedRowID: UUID?
     private var saveButton: NSButton!
@@ -283,11 +288,23 @@ final class ConfigWindowController: NSWindowController, NSWindowDelegate {
         undoDeleteButton.isHidden = true
         listButtons.setViews([addButton, deleteButton, undoDeleteButton, NSView()], in: .leading)
 
+        moveUpButton.title = "上移"
+        moveUpButton.target = self
+        moveUpButton.action = #selector(moveTunnelUp(_:))
+        moveUpButton.bezelStyle = .rounded
+        moveDownButton.title = "下移"
+        moveDownButton.target = self
+        moveDownButton.action = #selector(moveTunnelDown(_:))
+        moveDownButton.bezelStyle = .rounded
+        let orderButtons = NSStackView(views: [moveUpButton, moveDownButton, NSView()])
+        orderButtons.orientation = .horizontal
+        orderButtons.spacing = 8
+
         emptyListLabel.textColor = .secondaryLabelColor
         emptyListLabel.font = .systemFont(ofSize: 12)
         emptyListLabel.isHidden = true
 
-        listColumn.setViews([scroll, emptyListLabel, listButtons], in: .leading)
+        listColumn.setViews([scroll, emptyListLabel, listButtons, orderButtons], in: .leading)
         listColumn.setCustomSpacing(10, after: scroll)
 
         // MARK: form
@@ -301,6 +318,9 @@ final class ConfigWindowController: NSWindowController, NSWindowDelegate {
         remotePortField.placeholderString = "443"
         webKeyField.placeholderString = "可留空"
         urlTemplateField.placeholderString = "留空 = magpie 链接；例：http://127.0.0.1:{port}/"
+        typePopup.addItems(withTitles: TunnelType.allCases.map(\.displayName))
+        typePopup.font = .systemFont(ofSize: 12)
+        typePopup.controlSize = .regular
         for field in [nameField, localPortField, sshTargetField, remotePortField, webKeyField, urlTemplateField] {
             field.font = .systemFont(ofSize: 12)
             field.controlSize = .regular
@@ -316,7 +336,8 @@ final class ConfigWindowController: NSWindowController, NSWindowDelegate {
         keyVisibleField.font = .systemFont(ofSize: 12)
 
         var fieldStacks: [NSView] = []
-        func addField(_ title: String, _ control: NSView, hint: String? = nil) {
+        @discardableResult
+        func addField(_ title: String, _ control: NSView, hint: String? = nil) -> NSStackView {
             let label = NSTextField(labelWithString: title)
             label.font = .systemFont(ofSize: 11)
             label.textColor = .secondaryLabelColor
@@ -335,9 +356,11 @@ final class ConfigWindowController: NSWindowController, NSWindowDelegate {
                 stack.addArrangedSubview(hintLabel)
             }
             fieldStacks.append(stack)
+            return stack
         }
 
         addField("名称", nameField)
+        addField("类型（Web UI 可在浏览器打开；Background 仅后台运行）", typePopup)
         let portsRow = NSStackView()
         portsRow.orientation = .horizontal
         portsRow.spacing = 10
@@ -381,9 +404,11 @@ final class ConfigWindowController: NSWindowController, NSWindowDelegate {
         keyVisibleField.widthAnchor.constraint(equalTo: keyRow.widthAnchor).isActive = true
         keyRow.addArrangedSubview(showKeyButton)
         fieldStacks.append(keyRow)
+        webUIOnlyViews.append(keyRow)
 
-        addField("打开地址（可选）", urlTemplateField,
+        let templateStack = addField("打开地址（可选）", urlTemplateField,
                  hint: "{port} 会换成这条隧道的本机端口；留空则用 http://127.0.0.1:{port}/?k=密钥")
+        webUIOnlyViews.append(templateStack)
 
         let problemStack = NSStackView()
         problemStack.orientation = .vertical
@@ -418,9 +443,16 @@ final class ConfigWindowController: NSWindowController, NSWindowDelegate {
         brokenLineStack.addArrangedSubview(applyBrokenButton)
         brokenLineStack.isHidden = true
 
+        problemStack.detachesHiddenViews = true
+        problemStack.spacing = 2
+
         formStack.orientation = .vertical
         formStack.alignment = .leading
         formStack.spacing = 12
+        // Hidden rows (Background hides the Web key / URL fields, and the
+        // broken-line editor is hidden for normal rows) must collapse instead
+        // of leaving a blank block in the form.
+        formStack.detachesHiddenViews = true
         let separator = NSBox()
         separator.boxType = .separator
         formStack.setViews([formTitleLabel, separator, brokenLineStack]
@@ -495,6 +527,8 @@ final class ConfigWindowController: NSWindowController, NSWindowDelegate {
             field.action = #selector(formEdited(_:))
             field.delegate = self
         }
+        typePopup.target = self
+        typePopup.action = #selector(formEdited(_:))
         keyVisibleField.target = self
         keyVisibleField.action = #selector(formEdited(_:))
         brokenLineField.delegate = self
@@ -520,8 +554,15 @@ final class ConfigWindowController: NSWindowController, NSWindowDelegate {
         }
         emptyListLabel.isHidden = !rows.isEmpty
         undoDeleteButton.isHidden = !model.canUndoDelete()
-        deleteButton.isEnabled = selectedRowID != nil
+        updateListActionButtons()
         updateSaveButton()
+    }
+
+    private func updateListActionButtons() {
+        let id = selectedRowID
+        deleteButton.isEnabled = id != nil
+        moveUpButton.isEnabled = id.map { model.canMoveUp(id: $0) } ?? false
+        moveDownButton.isEnabled = id.map { model.canMoveDown(id: $0) } ?? false
     }
 
     private func showFormForSelection() {
@@ -556,6 +597,8 @@ final class ConfigWindowController: NSWindowController, NSWindowDelegate {
             webKeyField.stringValue = form.webKey
         }
         urlTemplateField.stringValue = form.urlTemplate
+        typePopup.selectItem(at: TunnelType.allCases.firstIndex(of: form.type) ?? 0)
+        updateTypeDependentFields()
         updateKeyFieldMode()
         var initialProblems = ConfigDraft.FieldProblems()
         initialProblems.localPort = model.problems(for: id, form: form).localPort
@@ -569,6 +612,8 @@ final class ConfigWindowController: NSWindowController, NSWindowDelegate {
                       webKeyField, keyVisibleField, urlTemplateField] {
             field.stringValue = ""
         }
+        typePopup.selectItem(at: 0)
+        updateTypeDependentFields()
         clearProblemLabels()
     }
 
@@ -591,6 +636,20 @@ final class ConfigWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    private func selectedType() -> TunnelType {
+        let index = typePopup.indexOfSelectedItem
+        return index >= 0 && index < TunnelType.allCases.count ? TunnelType.allCases[index] : .webUI
+    }
+
+    /// URL/key fields are meaningless for a Background tunnel: hide them so the
+    /// form only shows what applies to the selected type.
+    private func updateTypeDependentFields() {
+        let isBackground = selectedType() == .background
+        for view in webUIOnlyViews {
+            view.isHidden = isBackground
+        }
+    }
+
     private func updateKeyFieldMode() {
         // Keep the value in whichever field is currently visible; a key that is
         // being edited is never thrown away by toggling the visibility.
@@ -610,13 +669,14 @@ final class ConfigWindowController: NSWindowController, NSWindowDelegate {
         updateSaveButton()
     }
 
-    private func currentForm() -> TunnelForm {
+    func currentForm() -> TunnelForm {
         TunnelForm(name: nameField.stringValue,
                    localPort: localPortField.stringValue,
                    sshTarget: sshTargetField.stringValue,
                    remotePort: remotePortField.stringValue,
                    webKey: keyIsVisible ? keyVisibleField.stringValue : webKeyField.stringValue,
-                   urlTemplate: urlTemplateField.stringValue)
+                   urlTemplate: urlTemplateField.stringValue,
+                   type: selectedType())
     }
 
     private func updateSaveButton() {
@@ -647,6 +707,22 @@ final class ConfigWindowController: NSWindowController, NSWindowDelegate {
         updateSaveButton()
     }
 
+    @objc private func moveTunnelUp(_ sender: Any?) {
+        moveSelectedTunnel(by: -1)
+    }
+
+    @objc private func moveTunnelDown(_ sender: Any?) {
+        moveSelectedTunnel(by: 1)
+    }
+
+    private func moveSelectedTunnel(by offset: Int) {
+        guard let id = selectedRowID else { return }
+        commitFormToDraft()
+        guard model.move(id: id, offset: offset) else { return }
+        reloadList(selecting: id)
+        updateSaveButton()
+    }
+
     @objc private func undoDelete(_ sender: Any?) {
         model.undoDelete()
         reloadList(selecting: selectedRowID)
@@ -655,6 +731,7 @@ final class ConfigWindowController: NSWindowController, NSWindowDelegate {
 
     @objc private func formEdited(_ sender: Any?) {
         commitFormToDraft()
+        updateTypeDependentFields()
         if let id = selectedRowID, model.rows.first(where: { $0.id == id })?.isBroken == false {
             showProblems(model.problems(for: id, form: currentForm()))
         }
@@ -969,7 +1046,7 @@ extension ConfigWindowController: NSTableViewDataSource, NSTableViewDelegate {
         }
         selectedRowID = model.rows[row].id
         showFormForSelection()
-        deleteButton.isEnabled = true
+        updateListActionButtons()
     }
 }
 

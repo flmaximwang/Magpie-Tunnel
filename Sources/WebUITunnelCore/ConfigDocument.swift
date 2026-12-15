@@ -84,15 +84,17 @@ public struct ConfigDocument: Equatable {
     /// Shared single-line validator: field shape, name safety, ports, and the
     /// cross-line uniqueness rules. Messages keep the legacy wording.
     ///
-    /// Accepted shapes: `name|port|ssh|rport`, `…|key`, and `…|key|template`
-    /// (4, 5 or 6 fields). The template is the generalisation hook for
-    /// non-magpie WebUIs; it must contain `{port}` or be the legacy form.
+    /// Accepted shapes: `name|port|ssh|rport`, `…|key`, `…|key|template`, and
+    /// `…|key|template|type` (4, 5, 6 or 7 fields). The template is the
+    /// generalisation hook for non-magpie WebUIs; it must contain `{port}` or
+    /// be the legacy form. The optional 7th field is `webui` (default) or
+    /// `background`.
     public static func parseRow(_ raw: String, lineNumber: Int,
                          seenNames: inout Set<String>,
                          seenPorts: inout [Int: String]) -> RowResult {
         let fields = raw.components(separatedBy: TargetsParser.separator)
-        guard fields.count == 4 || fields.count == 5 || fields.count == 6 else {
-            return .invalid("第 \(lineNumber) 行：字段数 \(fields.count) 不合法（应为 4、5 或 6，用 | 分隔）")
+        guard (4...7).contains(fields.count) else {
+            return .invalid("第 \(lineNumber) 行：字段数 \(fields.count) 不合法（应为 4、5、6 或 7，用 | 分隔）")
         }
 
         let name = fields[0].trimmingCharacters(in: .whitespaces)
@@ -100,7 +102,8 @@ public struct ConfigDocument: Equatable {
         let ssh = fields[2].trimmingCharacters(in: .whitespaces)
         let remoteText = fields[3].trimmingCharacters(in: .whitespaces)
         let key = fields.count >= 5 ? fields[4].trimmingCharacters(in: .whitespaces) : ""
-        let template = fields.count == 6 ? fields[5].trimmingCharacters(in: .whitespaces) : ""
+        let template = fields.count >= 6 ? fields[5].trimmingCharacters(in: .whitespaces) : ""
+        let typeText = fields.count == 7 ? fields[6].trimmingCharacters(in: .whitespaces) : ""
 
         func problem(_ message: String) -> RowResult {
             .invalid("第 \(lineNumber) 行：\(message)")
@@ -120,13 +123,19 @@ public struct ConfigDocument: Equatable {
         guard let remotePort = Int(remoteText), (1...65535).contains(remotePort) else {
             return problem("“\(name)” 的远端端口 “\(remoteText)” 不合法（应为 1...65535）")
         }
+        let type: TunnelType
+        if let parsedType = TunnelType.parse(typeText) {
+            type = parsedType
+        } else {
+            return problem("“\(name)” 的类型 “\(typeText)” 不合法（应为 webui 或 background）")
+        }
         if seenNames.contains(name) {
             return problem("名字 “\(name)” 重复，已忽略后续行")
         }
         if let other = seenPorts[localPort] {
             return problem("本机端口 \(localPort) 与 “\(other)” 冲突，已忽略 “\(name)”")
         }
-        if !template.isEmpty {
+        if !template.isEmpty && type == .webUI {
             guard template.hasPrefix("http://") || template.hasPrefix("https://") else {
                 return problem("“\(name)” 的打开地址必须以 http:// 或 https:// 开头")
             }
@@ -139,6 +148,6 @@ public struct ConfigDocument: Equatable {
         seenPorts[localPort] = name
         return .valid(TargetConfig(name: name, localPort: localPort, sshTarget: ssh,
                                    remotePort: remotePort, webKey: key,
-                                   urlTemplate: template))
+                                   urlTemplate: template, type: type))
     }
 }

@@ -366,6 +366,33 @@ final class ConfigEditorModelTests: XCTestCase {
         XCTAssertEqual(model.rows.map(\.lineNumber), [2, 3, 4], "行号与顺序不应变化")
     }
 
+    func testBackgroundTypeIsAppliedAndWrittenToSeventhField() throws {
+        let model = try makeModel(sampleText)
+        let betaID = try targetID("beta", in: model)
+        var changed = form(named: "beta", localPort: "3431", sshTarget: "user@host-b",
+                           remotePort: "443", webKey: "")
+        changed.type = .background
+
+        XCTAssertTrue(model.apply(changed, to: betaID))
+        let loaded = try XCTUnwrap(model.form(for: betaID))
+        XCTAssertEqual(loaded.type, .background)
+        XCTAssertEqual(model.rows.first { $0.id == betaID }?.subtitle, "127.0.0.1:3431 · 后台")
+
+        guard case .written = model.save() else {
+            XCTFail("后台类型应能保存")
+            return
+        }
+        XCTAssertTrue(try diskText().contains("beta|3431|user@host-b|443|||background\n"))
+    }
+
+    func testFormWithoutTemplateWritesSixFieldsOnlyForBackground() throws {
+        let target = TargetConfig(name: "b", localPort: 3431, sshTarget: "h", remotePort: 443,
+                                  webKey: "k", type: .background)
+        let form = TunnelForm(target: target)
+        XCTAssertEqual(form.type, .background)
+        XCTAssertEqual(form.target().confLine, "b|3431|h|443|k||background")
+    }
+
     // MARK: - deleting
 
     func testDeleteAndUndoRestoreOriginalIndex() throws {
@@ -811,5 +838,44 @@ final class ConfigEditorModelTests: XCTestCase {
                        "行级问题应原样来自 blockingProblems()")
         XCTAssertEqual(try diskText(), text, "被阻止的保存不应写入任何内容")
         XCTAssertTrue(model.hasUnsavedChanges(), "被阻止时草稿必须保留")
+    }
+
+    // MARK: - ordering
+
+    func testMovingRowsMarksDirtyAndSavesNewOrder() throws {
+        let model = try makeModel(threeText)
+        let alphaID = try targetID("alpha", in: model)
+        let gammaID = try targetID("gamma", in: model)
+
+        XCTAssertFalse(model.hasUnsavedChanges())
+        XCTAssertTrue(model.canMoveDown(id: alphaID))
+        XCTAssertFalse(model.canMoveUp(id: alphaID))
+        XCTAssertTrue(model.canMoveUp(id: gammaID))
+        XCTAssertFalse(model.canMoveDown(id: gammaID))
+        XCTAssertTrue(model.canMoveUp(id: try targetID("beta", in: model)))
+
+        XCTAssertTrue(model.move(id: gammaID, offset: -1))
+        XCTAssertEqual(model.rows.map(\.title), ["alpha", "gamma", "beta"])
+        XCTAssertEqual(model.rows.map(\.lineNumber), [2, 3, 4], "移动后行号应连续")
+        XCTAssertTrue(model.hasUnsavedChanges(), "仅调整顺序也应标记为有未保存改动")
+        XCTAssertEqual(model.draft.preservedLineCount, 1, "注释应保留")
+
+        let result = model.save()
+        guard case .written(let text) = result else {
+            return XCTFail("调整顺序后应能保存，实际 \(result)")
+        }
+        XCTAssertEqual(text, "# 三台开发机\nalpha|3430|user@host-a|443|deadbeef\ngamma|3432|user@host-c|443|\nbeta|3431|user@host-b|443|\n")
+        XCTAssertEqual(try diskText(), text)
+        XCTAssertFalse(model.hasUnsavedChanges())
+    }
+
+    func testMoveAtEdgeReturnsFalseWithoutDirtying() throws {
+        let model = try makeModel(threeText)
+        let alphaID = try targetID("alpha", in: model)
+        let gammaID = try targetID("gamma", in: model)
+        XCTAssertFalse(model.move(id: alphaID, offset: -1))
+        XCTAssertFalse(model.move(id: gammaID, offset: 1))
+        XCTAssertFalse(model.hasUnsavedChanges(), "越界移动不应产生未保存改动")
+        XCTAssertEqual(model.rows.map(\.title), ["alpha", "beta", "gamma"])
     }
 }
