@@ -6,7 +6,10 @@ import WebUITunnelCore
 struct PanelActions {
     let openTunnel: (String) -> Void
     let copyTunnel: (String) -> Void
+    let openSettings: () -> Void
+    /// Transitional: kept until `AppDelegate` opens the unified Settings window.
     let openConfiguration: () -> Void
+    /// Transitional: kept until `AppDelegate` opens the unified Settings window.
     let openLogs: () -> Void
     /// "添加隧道" from the empty state; enters the new-tunnel form.
     let addTunnel: () -> Void
@@ -14,6 +17,26 @@ struct PanelActions {
     let fixConfiguration: () -> Void
     let restartTunnels: () -> Void
     let quit: () -> Void
+
+    init(openTunnel: @escaping (String) -> Void,
+         copyTunnel: @escaping (String) -> Void,
+         openSettings: @escaping () -> Void = {},
+         openConfiguration: @escaping () -> Void = {},
+         openLogs: @escaping () -> Void = {},
+         addTunnel: @escaping () -> Void,
+         fixConfiguration: @escaping () -> Void,
+         restartTunnels: @escaping () -> Void,
+         quit: @escaping () -> Void) {
+        self.openTunnel = openTunnel
+        self.copyTunnel = copyTunnel
+        self.openSettings = openSettings
+        self.openConfiguration = openConfiguration
+        self.openLogs = openLogs
+        self.addTunnel = addTunnel
+        self.fixConfiguration = fixConfiguration
+        self.restartTunnels = restartTunnels
+        self.quit = quit
+    }
 }
 
 /// A button that runs a closure, so the panel code has no selector plumbing and
@@ -144,9 +167,10 @@ final class ClosureButton: NSButton {
 /// The compact panel shown from the menu-bar item.
 ///
 /// One header line with the overview and a restart button, one row per tunnel
-/// in configuration order, and a footer with the two window entries plus a
-/// "退出" button. Actions that only make sense for a live tunnel are disabled
-/// unless it is connected.
+/// in configuration order, and a footer with a bottom-left gear icon settings
+/// button plus a bottom-right "退出" button. Actions that only make sense for a
+/// live tunnel are disabled unless it is connected; the settings button is
+/// always enabled.
 final class PanelViewController: NSViewController {
     private let viewModel: StatusViewModel
     private let actions: PanelActions
@@ -159,6 +183,7 @@ final class PanelViewController: NSViewController {
     private let emptyLabel = NSTextField(labelWithString: "")
     private let emptyButtonHost = NSStackView()
     private let footerStack = NSStackView()
+    private(set) var settingsButton: ClosureButton?
     private(set) var quitButton: ClosureButton?
 
     static let panelWidth: CGFloat = 360
@@ -244,12 +269,18 @@ final class PanelViewController: NSViewController {
         body.alignment = .leading
         body.spacing = 6
 
-        let configButton = ClosureButton(title: "隧道配置", font: .systemFont(ofSize: 12)) { [unowned self] in
-            self.actions.openConfiguration()
+        let settingsSymbol = NSImage(systemSymbolName: "gearshape",
+                                     accessibilityDescription: "设置")?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 12, weight: .medium))
+        let settings = ClosureButton(image: settingsSymbol,
+                                     normalTintColor: .secondaryLabelColor) { [unowned self] in
+            self.actions.openSettings()
         }
-        let logButton = ClosureButton(title: "隧道日志", font: .systemFont(ofSize: 12)) { [unowned self] in
-            self.actions.openLogs()
-        }
+        settings.toolTip = "设置"
+        settings.setAccessibilityLabel("设置")
+        settings.translatesAutoresizingMaskIntoConstraints = false
+        self.settingsButton = settings
+
         let quit = ClosureButton(title: "退出",
                                  font: .systemFont(ofSize: 12),
                                  normalTintColor: .secondaryLabelColor,
@@ -258,7 +289,10 @@ final class PanelViewController: NSViewController {
         }
         self.quitButton = quit
 
-        footerStack.setViews([configButton, logButton, NSView(), quit], in: .leading)
+        let footerSpacer = NSView()
+        footerSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        footerStack.setViews([settings, footerSpacer, quit], in: .leading)
         footerStack.orientation = .horizontal
         footerStack.alignment = .centerY
         footerStack.spacing = 14
@@ -285,6 +319,8 @@ final class PanelViewController: NSViewController {
             headerIconView.heightAnchor.constraint(equalToConstant: 16),
             restart.widthAnchor.constraint(equalToConstant: 22),
             restart.heightAnchor.constraint(equalToConstant: 22),
+            settings.widthAnchor.constraint(equalToConstant: 22),
+            settings.heightAnchor.constraint(equalToConstant: 22),
             root.widthAnchor.constraint(equalToConstant: PanelViewController.panelWidth),
             header.widthAnchor.constraint(equalTo: content.widthAnchor, constant: -28),
             body.widthAnchor.constraint(equalTo: content.widthAnchor, constant: -28),
