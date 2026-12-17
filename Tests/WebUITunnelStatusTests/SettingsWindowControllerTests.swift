@@ -873,4 +873,90 @@ final class SettingsWindowControllerTests: XCTestCase {
                           "日志搜索框粘贴后应包含 Mihomo，实际为：\(searchField.stringValue)")
         }
     }
+
+    // MARK: - tunnels tab layout
+
+    func testConfigTabFooterIsDockedToBottomAndListFillsAvailableHeight() throws {
+        let lines = (1...6).map { "tunnel-\($0)|\(3430 + $0)|user@host|\(443 + $0)|" }.joined(separator: "\n") + "\n"
+        try writeConfig(lines)
+
+        let controller = makeController()
+        let window = try XCTUnwrap(controller.window)
+        controller.present(tab: .tunnels)
+        window.setContentSize(NSSize(width: 760, height: 520))
+        window.layoutIfNeeded()
+
+        let tunnelView = controller.tunnelsTab.view
+        let saveButton = try XCTUnwrap(subviews(of: NSButton.self, in: tunnelView).first { $0.title == "保存并应用" })
+        let listScroll = try XCTUnwrap(subviews(of: NSScrollView.self, in: tunnelView).first { $0.documentView is NSTableView })
+
+        let saveRectNormal = saveButton.convert(saveButton.bounds, to: tunnelView)
+        XCTAssertLessThanOrEqual(saveRectNormal.minY, 24, "保存按钮应贴靠底栏，底部不应留白")
+        let normalListHeight = listScroll.frame.height
+        XCTAssertGreaterThanOrEqual(normalListHeight, 220)
+
+        window.setContentSize(NSSize(width: 760, height: 680))
+        window.layoutIfNeeded()
+
+        let saveRectTall = saveButton.convert(saveButton.bounds, to: tunnelView)
+        XCTAssertLessThanOrEqual(saveRectTall.minY, 24, "窗口拉高后保存按钮仍应贴靠底栏")
+        XCTAssertGreaterThanOrEqual(listScroll.frame.height - normalListHeight, 120,
+                                    "窗口增高时左侧隧道列表应随之伸展")
+    }
+
+    func testConfigTabBackgroundTunnelHasNoVerticalGapBetweenNameAndType() throws {
+        try writeConfig("web|3430|user@host|3430|secret-key\nbg|9092|user@host|9090|||background\n")
+
+        let controller = makeController()
+        let window = try XCTUnwrap(controller.window)
+        controller.present(tab: .tunnels)
+        window.setContentSize(NSSize(width: 760, height: 520))
+        window.layoutIfNeeded()
+
+        let tunnelView = controller.tunnelsTab.view
+        let tableView = try XCTUnwrap(subviews(of: NSTableView.self, in: tunnelView).first)
+        tableView.selectRowIndexes([1], byExtendingSelection: false)
+        window.layoutIfNeeded()
+
+        let nameField = try XCTUnwrap(subviews(of: NSTextField.self, in: tunnelView).first {
+            $0.isEditable && !($0 is NSSecureTextField) && $0.stringValue == "bg"
+        })
+        let typePopup = try XCTUnwrap(subviews(of: NSPopUpButton.self, in: tunnelView).first)
+
+        let nameRect = nameField.convert(nameField.bounds, to: tunnelView)
+        let typeRect = typePopup.convert(typePopup.bounds, to: tunnelView)
+        let verticalGap = nameRect.minY - typeRect.maxY
+        XCTAssertGreaterThan(verticalGap, 0)
+        XCTAssertLessThan(verticalGap, 48, "Background 类型切换后名称与类型之间不应出现大段空白（实际 \(verticalGap)pt）")
+    }
+
+    func testConfigTabListActionButtonsSitInSingleHorizontalRow() throws {
+        try writeConfig("alpha|3430|user@host|3430|\n")
+
+        let controller = makeController()
+        let window = try XCTUnwrap(controller.window)
+        controller.present(tab: .tunnels)
+        window.setContentSize(NSSize(width: 760, height: 520))
+        window.layoutIfNeeded()
+
+        let tunnelView = controller.tunnelsTab.view
+        let listScroll = try XCTUnwrap(subviews(of: NSScrollView.self, in: tunnelView).first { $0.documentView is NSTableView })
+        let listRect = listScroll.convert(listScroll.bounds, to: tunnelView)
+
+        let allButtons = subviews(of: NSButton.self, in: tunnelView)
+        let expectedLabels = ["新增", "删除", "上移", "下移"]
+        let actionButtons: [NSButton] = try expectedLabels.map { label in
+            try XCTUnwrap(allButtons.first { $0.accessibilityLabel() == label }, "缺少列表按钮：\(label)")
+        }
+
+        let rects = actionButtons.map { $0.convert($0.bounds, to: tunnelView) }
+        let baselineY = rects[0].midY
+        for rect in rects {
+            XCTAssertEqual(rect.midY, baselineY, accuracy: 1.5, "新增/删除/上移/下移按钮应在同一水平工具栏行内")
+            XCTAssertLessThan(rect.midY, listRect.minY, "列表工具栏应紧贴位于滚动列表下方")
+        }
+        for i in 1..<rects.count {
+            XCTAssertLessThan(rects[i - 1].maxX, rects[i].minX + 1, "列表工具栏按钮应从左向右顺序排列")
+        }
+    }
 }

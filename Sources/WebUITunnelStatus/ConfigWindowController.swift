@@ -14,6 +14,12 @@ extension NSViewController {
     }
 }
 
+/// Top-left-origin container used as `detailScroll.documentView` so the form
+/// stays anchored at the top and sizes strictly to its intrinsic height.
+private final class FlippedFormDocumentView: NSView {
+    override var isFlipped: Bool { true }
+}
+
 /// The configuration tab: a list of tunnels on the left, a form on the right,
 /// one "保存并应用" button at the bottom.
 ///
@@ -32,8 +38,11 @@ final class ConfigTabViewController: NSViewController {
     private let tableView = NSTableView()
     private let emptyListLabel = NSTextField(labelWithString: "尚未配置隧道")
     private let statusLabel = NSTextField(labelWithString: "")
+    private let conflictBannerContainer = NSView()
     private let conflictBanner = NSStackView()
     private let undoDeleteButton = NSButton()
+    private let emptyFormLabel = NSTextField(labelWithString: "点击左下角「+」添加一条隧道")
+    private var normalFormViews: [NSView] = []
 
     // form fields
     private let nameField = NSTextField()
@@ -122,18 +131,18 @@ final class ConfigTabViewController: NSViewController {
         case .keepDraftConflict:
             // The draft is kept and the banner explains why saving will not
             // proceed; only the user's own "重新载入" throws it away.
-            conflictBanner.isHidden = false
+            conflictBannerContainer.isHidden = false
         case .keepDraftClean:
             // List and draft stay exactly as they were — there is nothing on
             // disk to adopt, and nothing here may touch the draft. The banner
             // is hidden because the snapshot still matches the file.
-            conflictBanner.isHidden = true
+            conflictBannerContainer.isHidden = true
         case .reloadFromDisk:
             // Reachable only with no draft of the user's to lose, so adopting
             // the file is safe: that is what makes a tunnel added outside the
             // app — the daemon starts it, the panel lists it — show up here.
             reloadFromDiskForPresentation()
-            conflictBanner.isHidden = true
+            conflictBannerContainer.isHidden = true
         }
         // Every branch replaces the line instead of keeping it: the label
         // outlives the window, so a "已应用" left from an earlier presentation
@@ -168,100 +177,273 @@ final class ConfigTabViewController: NSViewController {
     // MARK: - layout
 
     private func buildContent(in root: NSView) {
-        let listColumn = NSStackView()
-        listColumn.orientation = .vertical
-        listColumn.alignment = .leading
-        listColumn.spacing = 6
+        // MARK: top collapsible conflict banner
+
+        conflictBanner.orientation = .horizontal
+        conflictBanner.alignment = .centerY
+        conflictBanner.spacing = 10
+        conflictBanner.translatesAutoresizingMaskIntoConstraints = false
+        let conflictLabel = NSTextField(labelWithString: "配置文件已在别处被修改。草稿保留在这里，不会覆盖那次修改。")
+        conflictLabel.font = .systemFont(ofSize: 11)
+        conflictLabel.textColor = .systemOrange
+        conflictLabel.lineBreakMode = .byWordWrapping
+        conflictLabel.maximumNumberOfLines = 2
+        conflictLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let conflictSpacer = NSView()
+        conflictSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let reloadButton = NSButton(title: "重新载入", target: self, action: #selector(reloadFromDisk(_:)))
+        reloadButton.bezelStyle = .rounded
+        reloadButton.controlSize = .small
+        reloadButton.setContentHuggingPriority(.required, for: .horizontal)
+        conflictBanner.setViews([conflictLabel, conflictSpacer, reloadButton], in: .leading)
+
+        let conflictCard = NSBox()
+        conflictCard.boxType = .custom
+        conflictCard.titlePosition = .noTitle
+        conflictCard.cornerRadius = 8
+        conflictCard.borderWidth = 1
+        conflictCard.borderColor = NSColor.systemOrange.withAlphaComponent(0.35)
+        conflictCard.fillColor = NSColor.systemOrange.withAlphaComponent(0.10)
+        conflictCard.translatesAutoresizingMaskIntoConstraints = false
+        conflictCard.addSubview(conflictBanner)
+        NSLayoutConstraint.activate([
+            conflictBanner.leadingAnchor.constraint(equalTo: conflictCard.leadingAnchor, constant: 12),
+            conflictBanner.trailingAnchor.constraint(equalTo: conflictCard.trailingAnchor, constant: -12),
+            conflictBanner.topAnchor.constraint(equalTo: conflictCard.topAnchor, constant: 8),
+            conflictBanner.bottomAnchor.constraint(equalTo: conflictCard.bottomAnchor, constant: -8),
+        ])
+
+        conflictBannerContainer.translatesAutoresizingMaskIntoConstraints = false
+        conflictBannerContainer.addSubview(conflictCard)
+        NSLayoutConstraint.activate([
+            conflictCard.leadingAnchor.constraint(equalTo: conflictBannerContainer.leadingAnchor, constant: 16),
+            conflictCard.trailingAnchor.constraint(equalTo: conflictBannerContainer.trailingAnchor, constant: -16),
+            conflictCard.topAnchor.constraint(equalTo: conflictBannerContainer.topAnchor, constant: 12),
+            conflictCard.bottomAnchor.constraint(equalTo: conflictBannerContainer.bottomAnchor),
+        ])
+        conflictBannerContainer.isHidden = true
+
+        let bannerStack = NSStackView(views: [conflictBannerContainer])
+        bannerStack.orientation = .vertical
+        bannerStack.alignment = .leading
+        bannerStack.spacing = 0
+        bannerStack.detachesHiddenViews = true
+        bannerStack.translatesAutoresizingMaskIntoConstraints = false
+
+        // MARK: left tunnel sidebar card
 
         tableView.headerView = nil
         tableView.allowsEmptySelection = true
         tableView.allowsMultipleSelection = false
-        // The list cell carries two lines (12pt name + 10pt detail). AppKit's
-        // `.default` row size forces every row back to 24 points, which is
-        // shorter than the cell, so the detail line would overlap the next
-        // row — invisible only while the rows failed to draw at all. A custom
-        // row size of 34 points fits both lines with the usual row padding.
+        tableView.style = .plain
+        tableView.backgroundColor = .clear
+        tableView.usesAlternatingRowBackgroundColors = false
         tableView.rowSizeStyle = .custom
-        tableView.rowHeight = 34
-        tableView.usesAlternatingRowBackgroundColors = true
+        tableView.rowHeight = 38
+        tableView.intercellSpacing = NSSize(width: 0, height: 0)
+        tableView.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         tableView.delegate = self
         tableView.dataSource = self
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("tunnel"))
         column.title = "隧道"
-        column.width = 200
+        column.width = 234
+        column.resizingMask = .autoresizingMask
         tableView.addTableColumn(column)
 
-        let scroll = NSScrollView()
-        scroll.documentView = tableView
-        scroll.hasVerticalScroller = true
-        scroll.borderType = .bezelBorder
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        scroll.widthAnchor.constraint(equalToConstant: 220).isActive = true
+        let listScroll = NSScrollView()
+        listScroll.documentView = tableView
+        listScroll.hasVerticalScroller = true
+        listScroll.autohidesScrollers = true
+        listScroll.borderType = .noBorder
+        listScroll.drawsBackground = false
+        listScroll.translatesAutoresizingMaskIntoConstraints = false
 
-        let listButtons = NSStackView()
-        listButtons.orientation = .horizontal
-        listButtons.spacing = 8
-        let addButton = NSButton(title: "新增", target: self, action: #selector(addTunnel(_:)))
-        addButton.bezelStyle = .rounded
-        deleteButton.title = "删除"
-        deleteButton.target = self
-        deleteButton.action = #selector(deleteTunnel(_:))
-        deleteButton.bezelStyle = .rounded
+        emptyListLabel.textColor = .secondaryLabelColor
+        emptyListLabel.font = .systemFont(ofSize: 12)
+        emptyListLabel.alignment = .center
+        emptyListLabel.isHidden = true
+        emptyListLabel.translatesAutoresizingMaskIntoConstraints = false
+        listScroll.addSubview(emptyListLabel)
+        NSLayoutConstraint.activate([
+            emptyListLabel.centerXAnchor.constraint(equalTo: listScroll.centerXAnchor),
+            emptyListLabel.centerYAnchor.constraint(equalTo: listScroll.centerYAnchor),
+        ])
+
+        func makeListIconButton(symbolName: String,
+                                accessibilityLabel: String,
+                                toolTip: String,
+                                action: Selector) -> NSButton {
+            let button = NSButton()
+            configureListIconButton(button,
+                                    symbolName: symbolName,
+                                    accessibilityLabel: accessibilityLabel,
+                                    toolTip: toolTip,
+                                    action: action)
+            return button
+        }
+
+        func configureListIconButton(_ button: NSButton,
+                                     symbolName: String,
+                                     accessibilityLabel: String,
+                                     toolTip: String,
+                                     action: Selector) {
+            button.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: accessibilityLabel)?
+                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 11, weight: .medium))
+            button.imagePosition = .imageOnly
+            button.imageScaling = .scaleProportionallyDown
+            button.bezelStyle = .inline
+            button.isBordered = false
+            button.target = self
+            button.action = action
+            button.toolTip = toolTip
+            button.setAccessibilityLabel(accessibilityLabel)
+            button.translatesAutoresizingMaskIntoConstraints = false
+            button.widthAnchor.constraint(equalToConstant: 26).isActive = true
+            button.heightAnchor.constraint(equalToConstant: 24).isActive = true
+        }
+
+        let addButton = makeListIconButton(symbolName: "plus",
+                                           accessibilityLabel: "新增",
+                                           toolTip: "新增隧道",
+                                           action: #selector(addTunnel(_:)))
+        configureListIconButton(deleteButton,
+                                symbolName: "minus",
+                                accessibilityLabel: "删除",
+                                toolTip: "删除选中隧道",
+                                action: #selector(deleteTunnel(_:)))
+        let groupDivider = NSBox()
+        groupDivider.boxType = .separator
+        groupDivider.translatesAutoresizingMaskIntoConstraints = false
+        groupDivider.widthAnchor.constraint(equalToConstant: 1).isActive = true
+        groupDivider.heightAnchor.constraint(equalToConstant: 14).isActive = true
+        configureListIconButton(moveUpButton,
+                                symbolName: "chevron.up",
+                                accessibilityLabel: "上移",
+                                toolTip: "上移选中隧道",
+                                action: #selector(moveTunnelUp(_:)))
+        configureListIconButton(moveDownButton,
+                                symbolName: "chevron.down",
+                                accessibilityLabel: "下移",
+                                toolTip: "下移选中隧道",
+                                action: #selector(moveTunnelDown(_:)))
+
         undoDeleteButton.title = "撤销删除"
         undoDeleteButton.target = self
         undoDeleteButton.action = #selector(undoDelete(_:))
         undoDeleteButton.bezelStyle = .inline
         undoDeleteButton.isBordered = false
         undoDeleteButton.font = .systemFont(ofSize: 11)
+        undoDeleteButton.contentTintColor = .controlAccentColor
+        undoDeleteButton.setContentHuggingPriority(.required, for: .horizontal)
         undoDeleteButton.isHidden = true
-        listButtons.setViews([addButton, deleteButton, undoDeleteButton, NSView()], in: .leading)
 
-        moveUpButton.title = "上移"
-        moveUpButton.target = self
-        moveUpButton.action = #selector(moveTunnelUp(_:))
-        moveUpButton.bezelStyle = .rounded
-        moveDownButton.title = "下移"
-        moveDownButton.target = self
-        moveDownButton.action = #selector(moveTunnelDown(_:))
-        moveDownButton.bezelStyle = .rounded
-        let orderButtons = NSStackView(views: [moveUpButton, moveDownButton, NSView()])
-        orderButtons.orientation = .horizontal
-        orderButtons.spacing = 8
+        let listActionSpacer = NSView()
+        listActionSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        emptyListLabel.textColor = .secondaryLabelColor
-        emptyListLabel.font = .systemFont(ofSize: 12)
-        emptyListLabel.isHidden = true
+        let listButtons = NSStackView(views: [
+            addButton, deleteButton, groupDivider, moveUpButton, moveDownButton,
+            listActionSpacer, undoDeleteButton,
+        ])
+        listButtons.orientation = .horizontal
+        listButtons.alignment = .centerY
+        listButtons.spacing = 2
+        listButtons.setCustomSpacing(4, after: deleteButton)
+        listButtons.setCustomSpacing(4, after: groupDivider)
+        listButtons.detachesHiddenViews = true
+        listButtons.translatesAutoresizingMaskIntoConstraints = false
 
-        listColumn.setViews([scroll, emptyListLabel, listButtons, orderButtons], in: .leading)
-        listColumn.setCustomSpacing(10, after: scroll)
+        let listBarDivider = NSBox()
+        listBarDivider.boxType = .separator
+        listBarDivider.translatesAutoresizingMaskIntoConstraints = false
 
-        // MARK: form
+        let listActionBar = NSView()
+        listActionBar.translatesAutoresizingMaskIntoConstraints = false
+        listActionBar.addSubview(listButtons)
+        NSLayoutConstraint.activate([
+            listActionBar.heightAnchor.constraint(equalToConstant: 28),
+            listButtons.leadingAnchor.constraint(equalTo: listActionBar.leadingAnchor, constant: 6),
+            listButtons.trailingAnchor.constraint(equalTo: listActionBar.trailingAnchor, constant: -8),
+            listButtons.centerYAnchor.constraint(equalTo: listActionBar.centerYAnchor),
+        ])
 
-        formTitleLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+        let listCard = NSBox()
+        listCard.boxType = .custom
+        listCard.titlePosition = .noTitle
+        listCard.cornerRadius = 8
+        listCard.borderWidth = 1
+        listCard.borderColor = .separatorColor
+        listCard.fillColor = .controlBackgroundColor
+        listCard.wantsLayer = true
+        listCard.layer?.masksToBounds = true
+        listCard.translatesAutoresizingMaskIntoConstraints = false
+        listCard.addSubview(listScroll)
+        listCard.addSubview(listBarDivider)
+        listCard.addSubview(listActionBar)
+        NSLayoutConstraint.activate([
+            listCard.widthAnchor.constraint(equalToConstant: 236),
+            listScroll.leadingAnchor.constraint(equalTo: listCard.leadingAnchor),
+            listScroll.trailingAnchor.constraint(equalTo: listCard.trailingAnchor),
+            listScroll.topAnchor.constraint(equalTo: listCard.topAnchor),
+            listScroll.bottomAnchor.constraint(equalTo: listBarDivider.topAnchor),
+            listScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 220),
+            listBarDivider.leadingAnchor.constraint(equalTo: listCard.leadingAnchor),
+            listBarDivider.trailingAnchor.constraint(equalTo: listCard.trailingAnchor),
+            listBarDivider.heightAnchor.constraint(equalToConstant: 1),
+            listBarDivider.bottomAnchor.constraint(equalTo: listActionBar.topAnchor),
+            listActionBar.leadingAnchor.constraint(equalTo: listCard.leadingAnchor),
+            listActionBar.trailingAnchor.constraint(equalTo: listCard.trailingAnchor),
+            listActionBar.bottomAnchor.constraint(equalTo: listCard.bottomAnchor),
+        ])
+
+        // MARK: right form inside top-pinned scroll document
+
+        formTitleLabel.font = .systemFont(ofSize: 14, weight: .semibold)
         formTitleLabel.textColor = .labelColor
+        formTitleLabel.setContentHuggingPriority(.required, for: .vertical)
+
+        let formSeparator = NSBox()
+        formSeparator.boxType = .separator
+        formSeparator.translatesAutoresizingMaskIntoConstraints = false
+
+        let formHeaderBlock = NSStackView(views: [formTitleLabel, formSeparator])
+        formHeaderBlock.orientation = .vertical
+        formHeaderBlock.alignment = .leading
+        formHeaderBlock.spacing = 8
+        formHeaderBlock.setContentHuggingPriority(.required, for: .vertical)
+        formSeparator.widthAnchor.constraint(equalTo: formHeaderBlock.widthAnchor).isActive = true
+
+        emptyFormLabel.font = .systemFont(ofSize: 12)
+        emptyFormLabel.textColor = .secondaryLabelColor
+        emptyFormLabel.isHidden = true
+        emptyFormLabel.setContentHuggingPriority(.required, for: .vertical)
 
         nameField.placeholderString = "例如 TC2C4G2026"
         localPortField.placeholderString = "3430"
         sshTargetField.placeholderString = "user@host"
         remotePortField.placeholderString = "443"
         webKeyField.placeholderString = "可留空"
+        keyVisibleField.placeholderString = "可留空"
         urlTemplateField.placeholderString = "留空 = magpie 链接；例：http://127.0.0.1:{port}/"
         typePopup.addItems(withTitles: TunnelType.allCases.map(\.displayName))
         typePopup.font = .systemFont(ofSize: 12)
         typePopup.controlSize = .regular
-        for field in [nameField, localPortField, sshTargetField, remotePortField, webKeyField, urlTemplateField] {
+        typePopup.setContentHuggingPriority(.required, for: .vertical)
+        for field in [nameField, localPortField, sshTargetField, remotePortField,
+                      webKeyField, keyVisibleField, urlTemplateField] {
             field.font = .systemFont(ofSize: 12)
             field.controlSize = .regular
+            field.setContentHuggingPriority(.required, for: .vertical)
         }
 
         showKeyButton.title = "显示密钥"
         showKeyButton.bezelStyle = .inline
         showKeyButton.isBordered = false
         showKeyButton.font = .systemFont(ofSize: 11)
+        showKeyButton.contentTintColor = .controlAccentColor
+        showKeyButton.setContentHuggingPriority(.required, for: .horizontal)
         showKeyButton.target = self
         showKeyButton.action = #selector(toggleKeyVisibility(_:))
         keyVisibleField.isHidden = true
-        keyVisibleField.font = .systemFont(ofSize: 12)
 
         var fieldStacks: [NSView] = []
         @discardableResult
@@ -269,10 +451,12 @@ final class ConfigTabViewController: NSViewController {
             let label = NSTextField(labelWithString: title)
             label.font = .systemFont(ofSize: 11)
             label.textColor = .secondaryLabelColor
+            label.setContentHuggingPriority(.required, for: .vertical)
             let stack = NSStackView()
             stack.orientation = .vertical
             stack.alignment = .leading
-            stack.spacing = 3
+            stack.spacing = 4
+            stack.setContentHuggingPriority(.required, for: .vertical)
             stack.addArrangedSubview(label)
             stack.addArrangedSubview(control)
             control.translatesAutoresizingMaskIntoConstraints = false
@@ -281,6 +465,10 @@ final class ConfigTabViewController: NSViewController {
                 let hintLabel = NSTextField(labelWithString: hint)
                 hintLabel.font = .systemFont(ofSize: 10)
                 hintLabel.textColor = .tertiaryLabelColor
+                hintLabel.lineBreakMode = .byWordWrapping
+                hintLabel.maximumNumberOfLines = 2
+                hintLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+                hintLabel.setContentHuggingPriority(.required, for: .vertical)
                 stack.addArrangedSubview(hintLabel)
             }
             fieldStacks.append(stack)
@@ -288,49 +476,83 @@ final class ConfigTabViewController: NSViewController {
         }
 
         addField("名称", nameField)
-        addField("类型（Web UI 可在浏览器打开；Background 仅后台运行）", typePopup)
+        addField("类型", typePopup, hint: "Web UI 可在浏览器打开；Background 仅后台运行")
+
         let portsRow = NSStackView()
         portsRow.orientation = .horizontal
-        portsRow.spacing = 10
+        portsRow.spacing = 12
         portsRow.distribution = .fillEqually
+        portsRow.setContentHuggingPriority(.required, for: .vertical)
         let localStack = NSStackView()
         localStack.orientation = .vertical
         localStack.alignment = .leading
-        localStack.spacing = 3
+        localStack.spacing = 4
+        localStack.setContentHuggingPriority(.required, for: .vertical)
         let localLabel = NSTextField(labelWithString: "本机端口")
         localLabel.font = .systemFont(ofSize: 11)
         localLabel.textColor = .secondaryLabelColor
+        localPortField.translatesAutoresizingMaskIntoConstraints = false
         localStack.addArrangedSubview(localLabel)
         localStack.addArrangedSubview(localPortField)
+        localPortField.widthAnchor.constraint(equalTo: localStack.widthAnchor).isActive = true
+
         let remoteStack = NSStackView()
         remoteStack.orientation = .vertical
         remoteStack.alignment = .leading
-        remoteStack.spacing = 3
+        remoteStack.spacing = 4
+        remoteStack.setContentHuggingPriority(.required, for: .vertical)
         let remoteLabel = NSTextField(labelWithString: "远端端口")
         remoteLabel.font = .systemFont(ofSize: 11)
         remoteLabel.textColor = .secondaryLabelColor
+        remotePortField.translatesAutoresizingMaskIntoConstraints = false
         remoteStack.addArrangedSubview(remoteLabel)
         remoteStack.addArrangedSubview(remotePortField)
+        remotePortField.widthAnchor.constraint(equalTo: remoteStack.widthAnchor).isActive = true
+
         portsRow.addArrangedSubview(localStack)
         portsRow.addArrangedSubview(remoteStack)
         fieldStacks.append(portsRow)
 
         addField("SSH 目标", sshTargetField)
+
         let keyRow = NSStackView()
         keyRow.orientation = .vertical
         keyRow.alignment = .leading
-        keyRow.spacing = 3
+        keyRow.spacing = 4
+        keyRow.setContentHuggingPriority(.required, for: .vertical)
         let keyLabel = NSTextField(labelWithString: "Web 密钥")
         keyLabel.font = .systemFont(ofSize: 11)
         keyLabel.textColor = .secondaryLabelColor
-        keyRow.addArrangedSubview(keyLabel)
-        keyRow.addArrangedSubview(webKeyField)
+        let keyHeaderSpacer = NSView()
+        keyHeaderSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let keyHeader = NSStackView(views: [keyLabel, keyHeaderSpacer, showKeyButton])
+        keyHeader.orientation = .horizontal
+        keyHeader.alignment = .centerY
+        keyHeader.spacing = 8
+        keyHeader.translatesAutoresizingMaskIntoConstraints = false
+
+        let keyInputHost = NSView()
+        keyInputHost.translatesAutoresizingMaskIntoConstraints = false
+        keyInputHost.setContentHuggingPriority(.required, for: .vertical)
         webKeyField.translatesAutoresizingMaskIntoConstraints = false
-        webKeyField.widthAnchor.constraint(equalTo: keyRow.widthAnchor).isActive = true
-        keyRow.addArrangedSubview(keyVisibleField)
         keyVisibleField.translatesAutoresizingMaskIntoConstraints = false
-        keyVisibleField.widthAnchor.constraint(equalTo: keyRow.widthAnchor).isActive = true
-        keyRow.addArrangedSubview(showKeyButton)
+        keyInputHost.addSubview(webKeyField)
+        keyInputHost.addSubview(keyVisibleField)
+        NSLayoutConstraint.activate([
+            webKeyField.leadingAnchor.constraint(equalTo: keyInputHost.leadingAnchor),
+            webKeyField.trailingAnchor.constraint(equalTo: keyInputHost.trailingAnchor),
+            webKeyField.topAnchor.constraint(equalTo: keyInputHost.topAnchor),
+            webKeyField.bottomAnchor.constraint(equalTo: keyInputHost.bottomAnchor),
+            keyVisibleField.leadingAnchor.constraint(equalTo: keyInputHost.leadingAnchor),
+            keyVisibleField.trailingAnchor.constraint(equalTo: keyInputHost.trailingAnchor),
+            keyVisibleField.topAnchor.constraint(equalTo: keyInputHost.topAnchor),
+            keyVisibleField.bottomAnchor.constraint(equalTo: keyInputHost.bottomAnchor),
+        ])
+
+        keyRow.addArrangedSubview(keyHeader)
+        keyRow.addArrangedSubview(keyInputHost)
+        keyHeader.widthAnchor.constraint(equalTo: keyRow.widthAnchor).isActive = true
+        keyInputHost.widthAnchor.constraint(equalTo: keyRow.widthAnchor).isActive = true
         fieldStacks.append(keyRow)
         webUIOnlyViews.append(keyRow)
 
@@ -342,6 +564,8 @@ final class ConfigTabViewController: NSViewController {
         problemStack.orientation = .vertical
         problemStack.alignment = .leading
         problemStack.spacing = 2
+        problemStack.detachesHiddenViews = true
+        problemStack.setContentHuggingPriority(.required, for: .vertical)
         for _ in 0..<5 {
             let label = NSTextField(labelWithString: "")
             label.font = .systemFont(ofSize: 11)
@@ -355,7 +579,8 @@ final class ConfigTabViewController: NSViewController {
 
         brokenLineStack.orientation = .vertical
         brokenLineStack.alignment = .leading
-        brokenLineStack.spacing = 4
+        brokenLineStack.spacing = 6
+        brokenLineStack.setContentHuggingPriority(.required, for: .vertical)
         let brokenHint = NSTextField(labelWithString: "这一行无法解析。修改原文使其符合 name|本机端口|ssh|远端端口|密钥|打开地址 的格式：")
         brokenHint.font = .systemFont(ofSize: 11)
         brokenHint.textColor = .secondaryLabelColor
@@ -371,92 +596,117 @@ final class ConfigTabViewController: NSViewController {
         brokenLineStack.addArrangedSubview(applyBrokenButton)
         brokenLineStack.isHidden = true
 
-        problemStack.detachesHiddenViews = true
-        problemStack.spacing = 2
+        normalFormViews = fieldStacks + [problemStack]
 
         formStack.orientation = .vertical
         formStack.alignment = .leading
         formStack.spacing = 12
-        // Hidden rows (Background hides the Web key / URL fields, and the
-        // broken-line editor is hidden for normal rows) must collapse instead
-        // of leaving a blank block in the form.
         formStack.detachesHiddenViews = true
-        let separator = NSBox()
-        separator.boxType = .separator
-        formStack.setViews([formTitleLabel, separator, brokenLineStack]
-            + fieldStacks + [problemStack], in: .leading)
+        formStack.setViews([formHeaderBlock, emptyFormLabel, brokenLineStack] + normalFormViews, in: .leading)
+        formStack.translatesAutoresizingMaskIntoConstraints = false
         for item in formStack.arrangedSubviews {
             item.translatesAutoresizingMaskIntoConstraints = false
             item.widthAnchor.constraint(equalTo: formStack.widthAnchor).isActive = true
         }
 
-        // MARK: header banner + footer
+        let formDocumentView = FlippedFormDocumentView()
+        formDocumentView.translatesAutoresizingMaskIntoConstraints = false
+        formDocumentView.addSubview(formStack)
 
-        conflictBanner.orientation = .horizontal
-        conflictBanner.alignment = .centerY
-        conflictBanner.spacing = 8
-        conflictBanner.isHidden = true
-        let conflictLabel = NSTextField(labelWithString: "配置文件已在别处被修改。草稿保留在这里，不会覆盖那次修改。")
-        conflictLabel.font = .systemFont(ofSize: 11)
-        conflictLabel.textColor = .systemOrange
-        conflictLabel.lineBreakMode = .byWordWrapping
-        conflictLabel.maximumNumberOfLines = 2
-        conflictBanner.addArrangedSubview(conflictLabel)
-        let reloadButton = NSButton(title: "重新载入", target: self, action: #selector(reloadFromDisk(_:)))
-        reloadButton.bezelStyle = .rounded
-        conflictBanner.addArrangedSubview(reloadButton)
+        let detailScroll = NSScrollView()
+        detailScroll.borderType = .noBorder
+        detailScroll.drawsBackground = false
+        detailScroll.hasVerticalScroller = true
+        detailScroll.autohidesScrollers = true
+        detailScroll.documentView = formDocumentView
+        detailScroll.translatesAutoresizingMaskIntoConstraints = false
+
+        let bodyContainer = NSView()
+        bodyContainer.translatesAutoresizingMaskIntoConstraints = false
+        bodyContainer.addSubview(listCard)
+        bodyContainer.addSubview(detailScroll)
+
+        // MARK: bottom docked footer
+
+        let footerSeparator = NSBox()
+        footerSeparator.boxType = .separator
+        footerSeparator.translatesAutoresizingMaskIntoConstraints = false
 
         statusLabel.font = .systemFont(ofSize: 11)
         statusLabel.textColor = .secondaryLabelColor
         statusLabel.lineBreakMode = .byTruncatingTail
+        statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        statusLabel.translatesAutoresizingMaskIntoConstraints = false
 
         saveButton = NSButton(title: "保存并应用", target: self, action: #selector(saveAndApply(_:)))
         saveButton.bezelStyle = .rounded
         saveButton.keyEquivalent = "\r"
+        saveButton.setContentHuggingPriority(.required, for: .horizontal)
+        saveButton.translatesAutoresizingMaskIntoConstraints = false
 
-        let footer = NSStackView()
-        footer.orientation = .horizontal
-        footer.alignment = .centerY
-        footer.spacing = 10
-        footer.setViews([statusLabel, NSView(), saveButton], in: .leading)
+        let footerBar = NSView()
+        footerBar.translatesAutoresizingMaskIntoConstraints = false
+        footerBar.addSubview(statusLabel)
+        footerBar.addSubview(saveButton)
 
-        let contentStack = NSStackView()
-        contentStack.orientation = .vertical
-        contentStack.alignment = .leading
-        contentStack.spacing = 12
-        contentStack.edgeInsets = NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
+        root.addSubview(bannerStack)
+        root.addSubview(bodyContainer)
+        root.addSubview(footerSeparator)
+        root.addSubview(footerBar)
 
-        let panes = NSStackView(views: [listColumn, formStack])
-        panes.orientation = .horizontal
-        panes.alignment = .top
-        panes.spacing = 20
-        formStack.widthAnchor.constraint(greaterThanOrEqualToConstant: 360).isActive = true
-
-        contentStack.setViews([conflictBanner, panes, footer], in: .leading)
-        contentStack.setCustomSpacing(16, after: panes)
-        contentStack.translatesAutoresizingMaskIntoConstraints = false
-
-        root.addSubview(contentStack)
         NSLayoutConstraint.activate([
-            contentStack.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            contentStack.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            contentStack.topAnchor.constraint(equalTo: root.topAnchor),
-            contentStack.bottomAnchor.constraint(lessThanOrEqualTo: root.bottomAnchor),
-            conflictBanner.widthAnchor.constraint(equalTo: contentStack.widthAnchor, constant: -32),
-            footer.widthAnchor.constraint(equalTo: contentStack.widthAnchor, constant: -32),
-            scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 260),
+            bannerStack.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            bannerStack.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            bannerStack.topAnchor.constraint(equalTo: root.topAnchor),
+            conflictBannerContainer.widthAnchor.constraint(equalTo: bannerStack.widthAnchor),
+
+            bodyContainer.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+            bodyContainer.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+            bodyContainer.topAnchor.constraint(equalTo: bannerStack.bottomAnchor, constant: 14),
+            bodyContainer.bottomAnchor.constraint(equalTo: footerSeparator.topAnchor, constant: -12),
+
+            listCard.leadingAnchor.constraint(equalTo: bodyContainer.leadingAnchor),
+            listCard.topAnchor.constraint(equalTo: bodyContainer.topAnchor),
+            listCard.bottomAnchor.constraint(equalTo: bodyContainer.bottomAnchor),
+
+            detailScroll.leadingAnchor.constraint(equalTo: listCard.trailingAnchor, constant: 20),
+            detailScroll.trailingAnchor.constraint(equalTo: bodyContainer.trailingAnchor),
+            detailScroll.topAnchor.constraint(equalTo: bodyContainer.topAnchor),
+            detailScroll.bottomAnchor.constraint(equalTo: bodyContainer.bottomAnchor),
+            detailScroll.widthAnchor.constraint(greaterThanOrEqualToConstant: 360),
+
+            formDocumentView.topAnchor.constraint(equalTo: detailScroll.contentView.topAnchor),
+            formDocumentView.leadingAnchor.constraint(equalTo: detailScroll.contentView.leadingAnchor),
+            formDocumentView.widthAnchor.constraint(equalTo: detailScroll.contentView.widthAnchor),
+            formStack.leadingAnchor.constraint(equalTo: formDocumentView.leadingAnchor),
+            formStack.trailingAnchor.constraint(equalTo: formDocumentView.trailingAnchor, constant: -4),
+            formStack.topAnchor.constraint(equalTo: formDocumentView.topAnchor),
+            formDocumentView.bottomAnchor.constraint(equalTo: formStack.bottomAnchor, constant: 8),
+
+            footerSeparator.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            footerSeparator.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            footerSeparator.heightAnchor.constraint(equalToConstant: 1),
+            footerSeparator.bottomAnchor.constraint(equalTo: footerBar.topAnchor),
+
+            footerBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            footerBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            footerBar.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            statusLabel.leadingAnchor.constraint(equalTo: footerBar.leadingAnchor, constant: 16),
+            statusLabel.centerYAnchor.constraint(equalTo: saveButton.centerYAnchor),
+            statusLabel.trailingAnchor.constraint(lessThanOrEqualTo: saveButton.leadingAnchor, constant: -12),
+            saveButton.trailingAnchor.constraint(equalTo: footerBar.trailingAnchor, constant: -16),
+            saveButton.topAnchor.constraint(equalTo: footerBar.topAnchor, constant: 10),
+            saveButton.bottomAnchor.constraint(equalTo: footerBar.bottomAnchor, constant: -10),
         ])
 
         for field in [nameField, localPortField, sshTargetField, remotePortField,
-                      webKeyField, urlTemplateField] {
+                      webKeyField, keyVisibleField, urlTemplateField] {
             field.target = self
             field.action = #selector(formEdited(_:))
             field.delegate = self
         }
         typePopup.target = self
         typePopup.action = #selector(formEdited(_:))
-        keyVisibleField.target = self
-        keyVisibleField.action = #selector(formEdited(_:))
         brokenLineField.delegate = self
     }
 
@@ -501,9 +751,9 @@ final class ConfigTabViewController: NSViewController {
             : "编辑「\(row.title)」"
 
         let isBroken = row.isBroken
+        emptyFormLabel.isHidden = true
         brokenLineStack.isHidden = !isBroken
-        for view in formStack.arrangedSubviews where view !== brokenLineStack && view !== formTitleLabel {
-            // hide the target fields while repairing a broken raw line
+        for view in normalFormViews {
             view.isHidden = isBroken
         }
         if isBroken {
@@ -532,14 +782,17 @@ final class ConfigTabViewController: NSViewController {
     }
 
     private func clearForm() {
-        formTitleLabel.stringValue = "选择一条隧道"
+        formTitleLabel.stringValue = "尚未选择隧道"
         brokenLineStack.isHidden = true
+        emptyFormLabel.isHidden = false
+        for view in normalFormViews {
+            view.isHidden = true
+        }
         for field in [nameField, localPortField, sshTargetField, remotePortField,
                       webKeyField, keyVisibleField, urlTemplateField] {
             field.stringValue = ""
         }
         typePopup.selectItem(at: 0)
-        updateTypeDependentFields()
         clearProblemLabels()
     }
 
@@ -695,7 +948,7 @@ final class ConfigTabViewController: NSViewController {
 
     @objc private func reloadFromDisk(_ sender: Any?) {
         model.reload()
-        conflictBanner.isHidden = true
+        conflictBannerContainer.isHidden = true
         selectedRowID = nil
         reloadList()
         statusLabel.stringValue = "已重新载入磁盘上的配置"
@@ -741,7 +994,7 @@ final class ConfigTabViewController: NSViewController {
             reloadList(selecting: selectedRowID)
             return
         case .conflict:
-            conflictBanner.isHidden = false
+            conflictBannerContainer.isHidden = false
             statusLabel.stringValue = "配置文件已被别处修改，未覆盖"
             statusLabel.textColor = .systemOrange
             return
@@ -757,7 +1010,7 @@ final class ConfigTabViewController: NSViewController {
         let digest = model.savedDigest ?? ""
         statusLabel.stringValue = "配置已保存，正在请求守护进程应用…"
         statusLabel.textColor = .secondaryLabelColor
-        conflictBanner.isHidden = true
+        conflictBannerContainer.isHidden = true
 
         // The acknowledgement is only meaningful for the window state it was
         // requested from: if the window is reconciled again while the daemon is
@@ -845,7 +1098,7 @@ final class ConfigTabViewController: NSViewController {
                                problems.map { "第 \($0.line) 行：\($0.message)" }.joined(separator: "\n"))
                 return false
             case .conflict:
-                conflictBanner.isHidden = false
+                conflictBannerContainer.isHidden = false
                 statusLabel.stringValue = "配置文件已被别处修改，窗口没有关闭"
                 statusLabel.textColor = .systemOrange
                 return false
@@ -1059,6 +1312,7 @@ final class TunnelCellView: NSTableCellView {
     init(identifier: NSUserInterfaceItemIdentifier) {
         let title = NSTextField(labelWithString: "")
         title.font = .systemFont(ofSize: 12, weight: .medium)
+        title.lineBreakMode = .byTruncatingTail
         let subtitle = NSTextField(labelWithString: "")
         subtitle.font = .systemFont(ofSize: 10)
         subtitle.textColor = .secondaryLabelColor
@@ -1078,8 +1332,8 @@ final class TunnelCellView: NSTableCellView {
         // label, which AppKit uses for editing and accessibility.
         textField = title
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
             stack.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
     }

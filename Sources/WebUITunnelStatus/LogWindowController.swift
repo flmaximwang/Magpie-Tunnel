@@ -110,7 +110,7 @@ final class LogTabViewController: NSViewController {
         sourcePopUp.target = self
         sourcePopUp.action = #selector(sourceChanged(_:))
         sourcePopUp.translatesAutoresizingMaskIntoConstraints = false
-        sourcePopUp.widthAnchor.constraint(greaterThanOrEqualToConstant: 200).isActive = true
+        sourcePopUp.widthAnchor.constraint(greaterThanOrEqualToConstant: 180).isActive = true
 
         jumpToLatestButton.title = "跳到最新"
         jumpToLatestButton.bezelStyle = .rounded
@@ -118,19 +118,22 @@ final class LogTabViewController: NSViewController {
         jumpToLatestButton.action = #selector(jumpToLatest(_:))
         jumpToLatestButton.toolTip = "恢复跟随，滚动到最新的一行。"
         jumpToLatestButton.isEnabled = false
+        jumpToLatestButton.setContentHuggingPriority(.required, for: .horizontal)
 
         copyButton.title = "复制"
         copyButton.bezelStyle = .rounded
         copyButton.target = self
         copyButton.action = #selector(copyContents(_:))
         copyButton.toolTip = "复制选中的内容；没有选中时复制当前显示的全部日志。"
+        copyButton.setContentHuggingPriority(.required, for: .horizontal)
 
         searchField.placeholderString = "搜索日志"
         searchField.target = self
         searchField.action = #selector(searchChanged(_:))
         searchField.sendsSearchStringImmediately = true
         searchField.translatesAutoresizingMaskIntoConstraints = false
-        searchField.widthAnchor.constraint(greaterThanOrEqualToConstant: 180).isActive = true
+        searchField.widthAnchor.constraint(greaterThanOrEqualToConstant: 160).isActive = true
+        searchField.widthAnchor.constraint(lessThanOrEqualToConstant: 240).isActive = true
 
         statusLabel.font = .systemFont(ofSize: 11)
         statusLabel.textColor = .secondaryLabelColor
@@ -139,13 +142,17 @@ final class LogTabViewController: NSViewController {
         let sourceLabel = NSTextField(labelWithString: "日志来源")
         sourceLabel.font = .systemFont(ofSize: 11)
         sourceLabel.textColor = .secondaryLabelColor
+        sourceLabel.setContentHuggingPriority(.required, for: .horizontal)
+
+        let topBarSpacer = NSView()
+        topBarSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
         let topBar = NSStackView()
         topBar.orientation = .horizontal
         topBar.alignment = .centerY
         topBar.spacing = 8
         topBar.setViews([sourceLabel, sourcePopUp, jumpToLatestButton,
-                         searchField, copyButton, NSView()], in: .leading)
+                         topBarSpacer, searchField, copyButton], in: .leading)
 
         textView.isEditable = false
         textView.isSelectable = true
@@ -172,13 +179,13 @@ final class LogTabViewController: NSViewController {
         let contentStack = NSStackView()
         contentStack.orientation = .vertical
         contentStack.alignment = .leading
-        contentStack.spacing = 8
-        contentStack.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
+        contentStack.spacing = 10
+        contentStack.edgeInsets = NSEdgeInsets(top: 12, left: 16, bottom: 12, right: 16)
         contentStack.setViews([topBar, scroll, statusLabel], in: .leading)
         contentStack.translatesAutoresizingMaskIntoConstraints = false
 
         topBar.translatesAutoresizingMaskIntoConstraints = false
-        topBar.widthAnchor.constraint(equalTo: contentStack.widthAnchor, constant: -24).isActive = true
+        topBar.widthAnchor.constraint(equalTo: contentStack.widthAnchor, constant: -32).isActive = true
 
         root.addSubview(contentStack)
         NSLayoutConstraint.activate([
@@ -186,7 +193,7 @@ final class LogTabViewController: NSViewController {
             contentStack.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             contentStack.topAnchor.constraint(equalTo: root.topAnchor),
             contentStack.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-            scroll.widthAnchor.constraint(equalTo: contentStack.widthAnchor, constant: -24),
+            scroll.widthAnchor.constraint(equalTo: contentStack.widthAnchor, constant: -32),
             scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 240),
         ])
     }
