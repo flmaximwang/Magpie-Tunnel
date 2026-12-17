@@ -54,14 +54,32 @@ final class TargetSupervisor {
         thread.start()
     }
 
-    /// Signal the loop to stop, kill the running child, wait for the thread.
-    func stop() {
+    /// Phase 1 (non-blocking): mark stopped and immediately send SIGTERM to the
+    /// ssh process group so multiple supervisors can tear down in parallel.
+    func beginStop() {
         stateLock.lock()
         stoppedFlag = true
         let child = currentChild
         stateLock.unlock()
-        child?.terminate()
-        _ = finishedSemaphore.wait(timeout: .now() + 5)
+        child?.signalGroup(SIGTERM)
+    }
+
+    /// Phase 2: wait for the supervisor thread to reap its child and exit,
+    /// escalating to SIGKILL if `grace` expires.
+    func waitUntilStopped(grace: TimeInterval = 1.0) {
+        if finishedSemaphore.wait(timeout: .now() + grace) == .timedOut {
+            stateLock.lock()
+            let child = currentChild
+            stateLock.unlock()
+            child?.signalGroup(SIGKILL)
+            _ = finishedSemaphore.wait(timeout: .now() + 2.0)
+        }
+    }
+
+    /// Signal the loop to stop, kill the running child, wait for the thread.
+    func stop() {
+        beginStop()
+        waitUntilStopped()
     }
 
     // MARK: - loop
@@ -114,10 +132,14 @@ final class TargetSupervisor {
                     markedUp = true
                     break
                 }
-                Thread.sleep(forTimeInterval: pollInterval)
+                if !interruptibleSleep(pollInterval) { break }
             }
 
-            if isStopped { break }
+            if isStopped {
+                child.signalGroup(SIGTERM)
+                _ = child.wait()
+                break
+            }
 
             if markedUp {
                 statusStore.write(name: target.name, record: .up(port: target.localPort))
@@ -152,7 +174,7 @@ final class TargetSupervisor {
         let deadline = Date().addingTimeInterval(seconds)
         while Date() < deadline {
             if isStopped { return false }
-            Thread.sleep(forTimeInterval: 0.1)
+            Thread.sleep(forTimeInterval: 0.05)
         }
         return !isStopped
     }

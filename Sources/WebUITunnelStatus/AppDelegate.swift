@@ -54,22 +54,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     /// Quitting stops the daemon (which stops every ssh child). The confirmation
-    /// happens in `terminateFromUI`; this is the path AppKit takes for a
+    /// happens in `confirmQuitDecision`; this is the path AppKit takes for a
     /// system-initiated quit (logout, `osascript quit`).
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard !isTerminatingAfterConfirmation else { return .terminateNow }
-        // System-initiated quit still deserves the same "tunnels will disconnect"
-        // confirmation, and the same chance to save a pending draft.
-        confirmQuit()
-        return .terminateCancel
+        switch terminationState {
+        case .readyToTerminate:
+            return .terminateNow
+        case .stoppingDaemon:
+            pendingSystemTerminationReply = true
+            return .terminateLater
+        case .idle:
+            // System-initiated quit still deserves the same "tunnels will disconnect"
+            // confirmation, and the same chance to save a pending draft.
+            guard confirmQuitDecision() else { return .terminateCancel }
+            pendingSystemTerminationReply = true
+            beginGracefulTermination()
+            return .terminateLater
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         refreshTimer?.invalidate()
         removePopoverEventMonitors()
         // Belt and braces: the daemon also watches this PID, but a clean quit
-        // must leave nothing behind even if that watchdog raced us.
-        daemon.stopSynchronously()
+        // must leave nothing behind if termination skipped the async path.
+        if terminationState != .readyToTerminate {
+            daemon.stopSynchronously()
+        }
     }
 
     // MARK: - status item + panel
@@ -222,11 +233,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
     }
 
-    private var isTerminatingAfterConfirmation = false
+    enum TerminationState: Equatable {
+        case idle
+        case stoppingDaemon
+        case readyToTerminate
+    }
+
+    private(set) var terminationState: TerminationState = .idle
+    private var pendingSystemTerminationReply = false
+
+    private func confirmQuit() {
+        guard terminationState == .idle else { return }
+        guard confirmQuitDecision() else { return }
+        beginGracefulTermination()
+    }
 
     /// The quit dialog. States plainly that every tunnel will disconnect, and
     /// offers to save a pending configuration draft in the same dialog.
-    private func confirmQuit() {
+    private func confirmQuitDecision() -> Bool {
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.messageText = "退出 \(PanelState.appDisplayName)？"
@@ -242,26 +266,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             case .alertFirstButtonReturn:
                 if let failure = settingsWindow?.saveForQuit() {
                     presentError("无法保存配置", failure)
-                    return
+                    return false
                 }
                 settingsWindow?.discardDraftForQuit()
             case .alertSecondButtonReturn:
                 settingsWindow?.discardDraftForQuit()
             default:
-                return
+                return false
             }
         } else {
             alert.addButton(withTitle: "退出")
             alert.addButton(withTitle: "取消")
-            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            guard alert.runModal() == .alertFirstButtonReturn else { return false }
         }
-        performTermination()
+        return true
     }
 
-    private func performTermination() {
-        isTerminatingAfterConfirmation = true
-        daemon.stopSynchronously()
-        NSApp.terminate(nil)
+    private func beginGracefulTermination() {
+        guard terminationState == .idle else { return }
+        terminationState = .stoppingDaemon
+
+        // Dismiss all visible UI immediately so quitting feels instantaneous
+        // while the daemon tears down ssh children in the background.
+        refreshTimer?.invalidate()
+        refreshTimer = nil
+        closePopoverExplicitly()
+        removePopoverEventMonitors()
+        settingsWindow?.close()
+        if let item = statusItem {
+            NSStatusBar.system.removeStatusItem(item)
+            statusItem = nil
+        }
+
+        daemon.stop(grace: 5) { [weak self] _ in
+            guard let self else { return }
+            self.terminationState = .readyToTerminate
+            if self.pendingSystemTerminationReply {
+                self.pendingSystemTerminationReply = false
+                NSApp.reply(toApplicationShouldTerminate: true)
+            } else {
+                NSApp.terminate(nil)
+            }
+        }
     }
 
     private func presentError(_ headline: String, _ detail: String) {
@@ -275,7 +321,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     // MARK: - windows
 
+    private func preferredSettingsScreen() -> NSScreen? {
+        popover?.contentViewController?.view.window?.screen ?? NSApp.keyWindow?.screen
+    }
+
     private func showSettingsWindow(tab: SettingsTab, startWithNewTunnel: Bool = false, logTunnel: String? = nil) {
+        let preferredScreen = preferredSettingsScreen()
         closePopoverExplicitly()
         let window: SettingsWindowController
         if let existing = settingsWindow {
@@ -289,7 +340,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             })
             settingsWindow = window
         }
-        window.present(tab: tab, startWithNewTunnel: startWithNewTunnel, logTunnel: logTunnel)
+        window.present(tab: tab,
+                       startWithNewTunnel: startWithNewTunnel,
+                       logTunnel: logTunnel,
+                       preferredScreen: preferredScreen)
         NSApp.activate(ignoringOtherApps: true)
     }
 }

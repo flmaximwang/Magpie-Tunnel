@@ -269,9 +269,15 @@ final class Daemon {
         let incoming: [String: TargetConfig] = .init(targets.map { ($0.name, $0) },
                                                      uniquingKeysWith: { first, _ in first })
 
+        var removed: [(String, TargetSupervisor)] = []
         for (name, supervisor) in supervisors where incoming[name] == nil {
-            supervisor.stop()
+            supervisor.beginStop()
             supervisors[name] = nil
+            removed.append((name, supervisor))
+        }
+        let removeDeadline = Date().addingTimeInterval(1.0)
+        for (name, supervisor) in removed {
+            supervisor.waitUntilStopped(grace: max(0, removeDeadline.timeIntervalSinceNow))
             statusStore.write(name: name, record: .down(reason: "配置移除"))
             logger.log("[\(name)] 已从配置移除，停止隧道")
         }
@@ -331,8 +337,13 @@ final class Daemon {
         ownerTimer?.cancel()
         for source in signalSources { source.cancel() }
 
-        for (name, supervisor) in supervisors {
-            supervisor.stop()
+        let active = Array(supervisors)
+        for (_, supervisor) in active {
+            supervisor.beginStop()
+        }
+        let deadline = Date().addingTimeInterval(1.0)
+        for (name, supervisor) in active {
+            supervisor.waitUntilStopped(grace: max(0, deadline.timeIntervalSinceNow))
             statusStore.write(name: name, record: .down(reason: "守护退出"))
         }
         supervisors.removeAll()

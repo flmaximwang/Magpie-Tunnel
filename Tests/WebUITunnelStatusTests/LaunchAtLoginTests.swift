@@ -1,4 +1,5 @@
 import AppKit
+import ServiceManagement
 import XCTest
 @testable import WebUITunnelStatus
 
@@ -347,5 +348,18 @@ final class GeneralSettingsViewControllerTests: XCTestCase {
         XCTAssertFalse(vc.statusLabel.isHidden)
         XCTAssertEqual(vc.statusLabel.textColor, .systemOrange)
         XCTAssertFalse(vc.openLoginItemsButton.isHidden)
+    }
+
+    func testLiveSMAppServiceStatusMappingTreatsNotFoundAsDisabled() {
+        if #available(macOS 13.0, *) {
+            XCTAssertEqual(LiveLaunchAtLoginBackend.status(from: .enabled), .enabled)
+            XCTAssertEqual(LiveLaunchAtLoginBackend.status(from: .requiresApproval), .requiresApproval)
+            XCTAssertEqual(LiveLaunchAtLoginBackend.status(from: .notRegistered), .disabled)
+
+            let notFoundStatus = LiveLaunchAtLoginBackend.status(from: .notFound)
+            XCTAssertEqual(notFoundStatus, .disabled)
+            XCTAssertTrue(notFoundStatus.isInteractive)
+            XCTAssertFalse(notFoundStatus.isSwitchOn)
+        }
     }
 }

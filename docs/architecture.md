@@ -48,8 +48,8 @@ Sources/webui-tunneld/          # 隧道守护进程（打包成 WebUI-Tunnel.ap
 Sources/WebUITunnelStatus/      # 菜单栏入口（WebUI-Tunnel.app 的 CFBundleExecutable）
 ├── PanelModel.swift             #   纯模型：TunnelConnectionState / TunnelRow / PanelEmptyState
 │                                #   PanelStateBuilder：配置 + 状态 → 副标题、空态、图标状态
-├── PanelViewController.swift    #   弹出面板：概况、右上角重启图标、隧道行、空态按钮、
-│                                #   左下角纯齿轮设置按钮、右下角「退出」
+├── PanelViewController.swift    #   弹出面板：概况、右上角重启与齿轮设置图标、
+│                                #   隧道行、空态按钮、右下角「退出」
 ├── PopoverDismissalPolicy.swift #   弹出面板关闭策略：外部点击与单独 Esc 关闭，
 │                                #   其他按键和应用失活快捷键不关闭
 ├── SettingsWindowController.swift # 统一设置窗口：NSToolbar .preference 三标签

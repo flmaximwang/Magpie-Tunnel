@@ -13,6 +13,7 @@ import Glibc
 /// around with pgrep).
 final class SSHProcess {
     let pid: pid_t
+    private let lock = NSLock()
     private var reaped = false
     private var cachedExitCode: Int32 = -1
 
@@ -69,26 +70,69 @@ final class SSHProcess {
     /// (WEXITSTATUS, or 128+signal when killed). If the child was already
     /// reaped by `tryWait()`/`terminate()`, the cached code is returned.
     func wait() -> Int32 {
-        if reaped { return cachedExitCode }
+        lock.lock()
+        if reaped {
+            let code = cachedExitCode
+            lock.unlock()
+            return code
+        }
+        lock.unlock()
+
         var status: Int32 = 0
-        guard waitpid(pid, &status, 0) == pid else { return -1 }
-        reaped = true
-        cachedExitCode = SSHProcess.exitCode(fromRawStatus: status)
-        return cachedExitCode
+        let result = waitpid(pid, &status, 0)
+        let waitErrno = errno
+
+        lock.lock()
+        defer { lock.unlock() }
+        if result == pid {
+            reaped = true
+            cachedExitCode = SSHProcess.exitCode(fromRawStatus: status)
+            return cachedExitCode
+        }
+        if reaped {
+            return cachedExitCode
+        }
+        if result == -1 && waitErrno == ECHILD {
+            reaped = true
+            cachedExitCode = -1
+            return -1
+        }
+        return -1
     }
 
     /// Non-blocking probe: exit code if the child has exited, nil if still running.
     func tryWait() -> Int32? {
-        if reaped { return cachedExitCode }
+        lock.lock()
+        if reaped {
+            let code = cachedExitCode
+            lock.unlock()
+            return code
+        }
+        lock.unlock()
+
         var status: Int32 = 0
         let result = waitpid(pid, &status, WNOHANG)
-        guard result == pid else { return nil }
-        reaped = true
-        cachedExitCode = SSHProcess.exitCode(fromRawStatus: status)
-        return cachedExitCode
+        let waitErrno = errno
+
+        lock.lock()
+        defer { lock.unlock() }
+        if reaped {
+            return cachedExitCode
+        }
+        if result == pid {
+            reaped = true
+            cachedExitCode = SSHProcess.exitCode(fromRawStatus: status)
+            return cachedExitCode
+        }
+        if result == -1 && waitErrno == ECHILD {
+            reaped = true
+            cachedExitCode = -1
+            return -1
+        }
+        return nil
     }
 
-    var isRunning: Bool { !reaped && tryWait() == nil }
+    var isRunning: Bool { tryWait() == nil }
 
     /// Signal the child's whole process group.
     func signalGroup(_ signal: Int32) {
@@ -96,16 +140,18 @@ final class SSHProcess {
         kill(pid, signal)
     }
 
-    /// TERMs the group, waits up to `grace`, then KILLs. Non-blocking-ish;
-    /// the reaping happens later on the supervisor thread's `wait()`.
+    /// TERMs the group, waits up to `grace`, then KILLs.
     func terminate(grace: TimeInterval = 1.0) {
+        guard tryWait() == nil else { return }
         signalGroup(SIGTERM)
         let deadline = Date().addingTimeInterval(grace)
         while Date() < deadline {
             if tryWait() != nil { return }
-            Thread.sleep(forTimeInterval: 0.05)
+            Thread.sleep(forTimeInterval: 0.02)
         }
-        signalGroup(SIGKILL)
+        if tryWait() == nil {
+            signalGroup(SIGKILL)
+        }
     }
 
     static func exitCode(fromRawStatus status: Int32) -> Int32 {

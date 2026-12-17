@@ -547,6 +547,42 @@ final class WebUITunnelDaemonIntegrationTests: XCTestCase {
         terminateDaemon(handle)
     }
 
+    func testShutdownStopsMultipleTunnelsInParallelQuickly() throws {
+        let ports = try (0..<4).map { _ in try Self.freePort() }
+        let lines = ports.enumerated().map { idx, port in
+            "t\(idx + 1)|\(port)|mock@example.com|22|"
+        }
+        let configPath = try writeConfig(lines)
+        let handle = try launchDaemon(configPath: configPath)
+
+        let allUp = waitUntil(timeout: 20, "4 条隧道同时就绪") {
+            (1...4).allSatisfy { self.status("t\($0)")?.isUp == true }
+        }
+        XCTAssertTrue(allUp, "日志: \(daemonLog())")
+
+        let start = Date()
+        kill(handle.process.processIdentifier, SIGTERM)
+        let exited = waitUntil(timeout: 5, "并行停止 4 条隧道并在 2.5s 内退出") {
+            !handle.process.isRunning
+        }
+        XCTAssertTrue(exited, "日志: \(daemonLog())")
+        handle.process.waitUntilExit()
+        let elapsed = Date().timeIntervalSince(start)
+
+        XCTAssertEqual(handle.process.terminationStatus, 0)
+        XCTAssertLessThan(elapsed, 2.5, "并行停止 4 条隧道不应退化为逐条等待（耗时 \(elapsed)s）")
+
+        for idx in 1...4 {
+            let down = status("t\(idx)")
+            XCTAssertEqual(down?.state, "down")
+            XCTAssertEqual(down?.detail, "守护退出")
+        }
+        for port in ports {
+            XCTAssertEqual(Self.pgrepMatches("127\\.0\\.0\\.1:\(port):127\\.0\\.0\\.1:22"), 0,
+                           "端口 \(port) 对应的 mock ssh 不应残留")
+        }
+    }
+
     // MARK: - misc
 
     private static func pgrepMatches(_ pattern: String) -> Int {

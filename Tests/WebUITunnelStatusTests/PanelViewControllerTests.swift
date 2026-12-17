@@ -183,12 +183,19 @@ final class PanelViewControllerTests: XCTestCase {
         XCTAssertEqual(quitCount, 1)
     }
 
-    func testSettingsButtonIsInFooterAlwaysEnabledAndTriggersAction() throws {
+    func testSettingsButtonIsInHeaderRightOfRestartAlwaysEnabledAndTriggersAction() throws {
         var settingsCount = 0
         let vc = makeController(onOpenSettings: { settingsCount += 1 })
         vc.refresh()
 
         let settingsButton = try XCTUnwrap(vc.settingsButton)
+        let restartButton = try XCTUnwrap(vc.restartButton)
+        let headerStack = try XCTUnwrap(restartButton.superview as? NSStackView)
+        XCTAssertTrue(settingsButton.superview === headerStack, "设置按钮应与重启按钮在同一顶部栏")
+        let restartIndex = try XCTUnwrap(headerStack.arrangedSubviews.firstIndex { $0 === restartButton })
+        let settingsIndex = try XCTUnwrap(headerStack.arrangedSubviews.firstIndex { $0 === settingsButton })
+        XCTAssertLessThan(restartIndex, settingsIndex, "齿轮设置按钮应排在重启按钮右侧")
+
         XCTAssertNotNil(settingsButton.image)
         XCTAssertEqual(settingsButton.toolTip, "设置")
         XCTAssertEqual(settingsButton.accessibilityLabel(), "设置")
@@ -225,5 +232,10 @@ final class PanelViewControllerTests: XCTestCase {
         XCTAssertTrue(allButtons.contains { $0 === restartButton })
         XCTAssertTrue(allButtons.contains { $0 === quitButton })
         XCTAssertEqual(quitButton.title, "退出")
+
+        let footerStack = try XCTUnwrap(quitButton.superview as? NSStackView)
+        let footerButtons = buttons(in: footerStack)
+        XCTAssertEqual(footerButtons.count, 1, "底栏应仅保留退出按钮")
+        XCTAssertTrue(footerButtons[0] === quitButton)
     }
 }

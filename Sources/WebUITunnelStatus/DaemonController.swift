@@ -55,7 +55,7 @@ struct LiveDaemonSystem: DaemonSystem {
         let deadline = Date().addingTimeInterval(limit)
         while Date() < deadline {
             if !isAlive(pid) { return true }
-            Thread.sleep(forTimeInterval: 0.05)
+            Thread.sleep(forTimeInterval: 0.02)
         }
         return !isAlive(pid)
     }
@@ -288,6 +288,18 @@ final class DaemonController {
             return RestartResult(ok: false, diagnostic: "隧道守护启动失败（\(executable)）")
         }
         return RestartResult(ok: true, diagnostic: nil)
+    }
+
+    /// Async quit path: stop the daemon off the main thread and report on main.
+    func stop(grace: TimeInterval = 5, completion: @escaping (Bool) -> Void) {
+        workQueue.async { [weak self] in
+            guard let self else {
+                DispatchQueue.main.async { completion(true) }
+                return
+            }
+            let gone = self.stopSynchronously(grace: grace)
+            DispatchQueue.main.async { completion(gone) }
+        }
     }
 
     /// Quit path: stop the daemon, which in turn stops every ssh child.

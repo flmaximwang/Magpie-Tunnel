@@ -142,11 +142,10 @@ final class ClosureButton: NSButton {
 
 /// The compact panel shown from the menu-bar item.
 ///
-/// One header line with the overview and a restart button, one row per tunnel
-/// in configuration order, and a footer with a bottom-left gear icon settings
-/// button plus a bottom-right "退出" button. Actions that only make sense for a
-/// live tunnel are disabled unless it is connected; the settings button is
-/// always enabled.
+/// One header line with the overview and top-right restart + gear settings
+/// buttons, one row per tunnel in configuration order, and a footer with only a
+/// bottom-right "退出" button. Actions that only make sense for a live tunnel
+/// are disabled unless it is connected; the settings button is always enabled.
 final class PanelViewController: NSViewController {
     private let viewModel: StatusViewModel
     private let actions: PanelActions
@@ -216,13 +215,26 @@ final class PanelViewController: NSViewController {
         restart.translatesAutoresizingMaskIntoConstraints = false
         self.restartButton = restart
 
+        let settingsSymbol = NSImage(systemSymbolName: "gearshape",
+                                     accessibilityDescription: "设置")?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 12, weight: .medium))
+        let settings = ClosureButton(image: settingsSymbol,
+                                     normalTintColor: .secondaryLabelColor) { [unowned self] in
+            self.actions.openSettings()
+        }
+        settings.toolTip = "设置"
+        settings.setAccessibilityLabel("设置")
+        settings.translatesAutoresizingMaskIntoConstraints = false
+        self.settingsButton = settings
+
         let headerSpacer = NSView()
         headerSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        let header = NSStackView(views: [headerIconView, headerText, headerSpacer, restart])
+        let header = NSStackView(views: [headerIconView, headerText, headerSpacer, restart, settings])
         header.orientation = .horizontal
         header.alignment = .centerY
         header.spacing = 8
+        header.setCustomSpacing(4, after: restart)
 
         rowsStack.orientation = .vertical
         rowsStack.alignment = .leading
@@ -245,18 +257,6 @@ final class PanelViewController: NSViewController {
         body.alignment = .leading
         body.spacing = 6
 
-        let settingsSymbol = NSImage(systemSymbolName: "gearshape",
-                                     accessibilityDescription: "设置")?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 12, weight: .medium))
-        let settings = ClosureButton(image: settingsSymbol,
-                                     normalTintColor: .secondaryLabelColor) { [unowned self] in
-            self.actions.openSettings()
-        }
-        settings.toolTip = "设置"
-        settings.setAccessibilityLabel("设置")
-        settings.translatesAutoresizingMaskIntoConstraints = false
-        self.settingsButton = settings
-
         let quit = ClosureButton(title: "退出",
                                  font: .systemFont(ofSize: 12),
                                  normalTintColor: .secondaryLabelColor,
@@ -268,7 +268,7 @@ final class PanelViewController: NSViewController {
         let footerSpacer = NSView()
         footerSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        footerStack.setViews([settings, footerSpacer, quit], in: .leading)
+        footerStack.setViews([footerSpacer, quit], in: .leading)
         footerStack.orientation = .horizontal
         footerStack.alignment = .centerY
         footerStack.spacing = 14

@@ -69,6 +69,7 @@ final class SettingsWindowControllerTests: XCTestCase {
     private func makeController(
         backend: FakeLaunchAtLoginBackend = FakeLaunchAtLoginBackend(),
         paths: TunnelPaths? = nil,
+        screenEnvironment: SettingsScreenEnvironment = .live,
         onSaved: @escaping () -> Void = {}
     ) -> SettingsWindowController {
         let resolvedPaths = paths ?? makePaths()
@@ -76,7 +77,8 @@ final class SettingsWindowControllerTests: XCTestCase {
             paths: resolvedPaths,
             daemon: DaemonController(paths: resolvedPaths),
             launchAtLogin: LaunchAtLoginController(backend: backend),
-            onSaved: onSaved
+            onSaved: onSaved,
+            screenEnvironment: screenEnvironment
         )
         controllers.append(controller)
         return controller
@@ -386,5 +388,321 @@ final class SettingsWindowControllerTests: XCTestCase {
 
         XCTAssertTrue(contentView.performKeyEquivalent(with: try keyEvent("1", window: window)))
         XCTAssertEqual(controller.selectedTab, .general)
+    }
+
+    // MARK: - window placement (pure rules)
+
+    func testPlacementFirstOpenCentersOnPreferredScreenIncludingPositiveAndNegativeOffsets() {
+        let primary = SettingsScreenGeometry(
+            frame: NSRect(x: 0, y: 0, width: 1440, height: 900),
+            visibleFrame: NSRect(x: 0, y: 48, width: 1440, height: 827)
+        )
+        let rightMonitor = SettingsScreenGeometry(
+            frame: NSRect(x: 1440, y: 0, width: 2560, height: 1440),
+            visibleFrame: NSRect(x: 1440, y: 0, width: 2560, height: 1415)
+        )
+        let leftMonitor = SettingsScreenGeometry(
+            frame: NSRect(x: -1920, y: 0, width: 1920, height: 1080),
+            visibleFrame: NSRect(x: -1920, y: 0, width: 1920, height: 1055)
+        )
+        let currentFrame = NSRect(x: 0, y: 0, width: 760, height: 550)
+        let minSize = NSSize(width: 660, height: 440)
+
+        let rightFrame = SettingsWindowPlacement.targetFrame(
+            isVisible: false,
+            isMiniaturized: false,
+            currentFrame: currentFrame,
+            minSize: minSize,
+            savedFrame: nil,
+            preferredScreen: rightMonitor,
+            mainScreen: primary,
+            mouseLocation: NSPoint(x: 100, y: 100),
+            screens: [primary, rightMonitor, leftMonitor]
+        )
+        XCTAssertEqual(rightFrame, NSRect(x: 2340, y: 432, width: 760, height: 550))
+
+        let leftFrame = SettingsWindowPlacement.targetFrame(
+            isVisible: false,
+            isMiniaturized: false,
+            currentFrame: currentFrame,
+            minSize: minSize,
+            savedFrame: nil,
+            preferredScreen: leftMonitor,
+            mainScreen: primary,
+            mouseLocation: NSPoint(x: 100, y: 100),
+            screens: [primary, rightMonitor, leftMonitor]
+        )
+        XCTAssertEqual(leftFrame, NSRect(x: -1340, y: 252, width: 760, height: 550))
+    }
+
+    func testPlacementFocusedScreenResolutionPriority() {
+        let primary = SettingsScreenGeometry(
+            frame: NSRect(x: 0, y: 0, width: 1440, height: 900),
+            visibleFrame: NSRect(x: 0, y: 0, width: 1440, height: 875)
+        )
+        let secondary = SettingsScreenGeometry(
+            frame: NSRect(x: 1440, y: 0, width: 1920, height: 1080),
+            visibleFrame: NSRect(x: 1440, y: 0, width: 1920, height: 1055)
+        )
+        let screens = [primary, secondary]
+
+        XCTAssertEqual(
+            SettingsWindowPlacement.focusedScreen(
+                preferred: secondary,
+                main: primary,
+                mouseLocation: NSPoint(x: 50, y: 50),
+                screens: screens
+            ),
+            secondary,
+            "显式传入的 preferred 屏幕应优先于 main 和鼠标位置"
+        )
+        XCTAssertEqual(
+            SettingsWindowPlacement.focusedScreen(
+                preferred: nil,
+                main: primary,
+                mouseLocation: NSPoint(x: 2000, y: 500),
+                screens: screens
+            ),
+            primary,
+            "无 preferred 时应优先使用 mainScreen"
+        )
+        XCTAssertEqual(
+            SettingsWindowPlacement.focusedScreen(
+                preferred: nil,
+                main: nil,
+                mouseLocation: NSPoint(x: 2000, y: 500),
+                screens: screens
+            ),
+            secondary,
+            "preferred 与 main 均为空时应按鼠标所在屏幕定位"
+        )
+        XCTAssertEqual(
+            SettingsWindowPlacement.focusedScreen(
+                preferred: nil,
+                main: nil,
+                mouseLocation: NSPoint(x: 9999, y: 9999),
+                screens: screens
+            ),
+            primary,
+            "鼠标不在任何已知屏幕内时应回退到第一块屏幕"
+        )
+        XCTAssertNil(
+            SettingsWindowPlacement.focusedScreen(
+                preferred: nil,
+                main: nil,
+                mouseLocation: .zero,
+                screens: []
+            )
+        )
+        XCTAssertNil(
+            SettingsWindowPlacement.targetFrame(
+                isVisible: false,
+                isMiniaturized: false,
+                currentFrame: NSRect(x: 0, y: 0, width: 760, height: 520),
+                minSize: NSSize(width: 660, height: 440),
+                savedFrame: nil,
+                preferredScreen: nil,
+                mainScreen: nil,
+                mouseLocation: .zero,
+                screens: []
+            )
+        )
+    }
+
+    func testPlacementReopenPreservesReachableSavedFrameAcrossFocusedScreens() {
+        let primary = SettingsScreenGeometry(
+            frame: NSRect(x: 0, y: 0, width: 1440, height: 900),
+            visibleFrame: NSRect(x: 0, y: 48, width: 1440, height: 827)
+        )
+        let secondary = SettingsScreenGeometry(
+            frame: NSRect(x: 1440, y: 0, width: 2560, height: 1440),
+            visibleFrame: NSRect(x: 1440, y: 0, width: 2560, height: 1415)
+        )
+        let savedFrame = NSRect(x: 1620, y: 310, width: 880, height: 610)
+
+        let target = SettingsWindowPlacement.targetFrame(
+            isVisible: false,
+            isMiniaturized: false,
+            currentFrame: NSRect(x: 0, y: 0, width: 760, height: 520),
+            minSize: NSSize(width: 660, height: 440),
+            savedFrame: savedFrame,
+            preferredScreen: primary,
+            mainScreen: primary,
+            mouseLocation: NSPoint(x: 500, y: 500),
+            screens: [primary, secondary]
+        )
+
+        XCTAssertEqual(target, savedFrame, "上次位置仍可达时，应保留后台运行期的位置与尺寸")
+    }
+
+    func testPlacementLeavesAlreadyVisibleWindowUntouched() {
+        let primary = SettingsScreenGeometry(
+            frame: NSRect(x: 0, y: 0, width: 1440, height: 900),
+            visibleFrame: NSRect(x: 0, y: 0, width: 1440, height: 875)
+        )
+
+        XCTAssertNil(
+            SettingsWindowPlacement.targetFrame(
+                isVisible: true,
+                isMiniaturized: false,
+                currentFrame: NSRect(x: 200, y: 200, width: 760, height: 520),
+                minSize: NSSize(width: 660, height: 440),
+                savedFrame: nil,
+                preferredScreen: primary,
+                mainScreen: primary,
+                mouseLocation: .zero,
+                screens: [primary]
+            ),
+            "窗口已经可见时不应重新移动其位置"
+        )
+
+        XCTAssertNotNil(
+            SettingsWindowPlacement.targetFrame(
+                isVisible: true,
+                isMiniaturized: true,
+                currentFrame: NSRect(x: 200, y: 200, width: 760, height: 520),
+                minSize: NSSize(width: 660, height: 440),
+                savedFrame: nil,
+                preferredScreen: primary,
+                mainScreen: primary,
+                mouseLocation: .zero,
+                screens: [primary]
+            ),
+            "最小化窗口重新唤起时应参与位置决策"
+        )
+    }
+
+    func testPlacementFallsBackToFocusedScreenCenterWhenSavedFrameUnreachable() {
+        let primary = SettingsScreenGeometry(
+            frame: NSRect(x: 0, y: 0, width: 1280, height: 800),
+            visibleFrame: NSRect(x: 0, y: 25, width: 1280, height: 750)
+        )
+        let minSize = NSSize(width: 660, height: 440)
+
+        // Secondary display disconnected: saved frame sits outside remaining screen,
+        // and its size exceeds primary's visible height, so it clamps to visibleFrame.
+        let disconnectedSaved = NSRect(x: 1800, y: 400, width: 900, height: 900)
+        XCTAssertFalse(SettingsWindowPlacement.isFrameReachable(disconnectedSaved, on: [primary]))
+
+        let recentered = SettingsWindowPlacement.targetFrame(
+            isVisible: false,
+            isMiniaturized: false,
+            currentFrame: NSRect(x: 0, y: 0, width: 760, height: 520),
+            minSize: minSize,
+            savedFrame: disconnectedSaved,
+            preferredScreen: primary,
+            mainScreen: primary,
+            mouseLocation: .zero,
+            screens: [primary]
+        )
+        XCTAssertEqual(recentered, NSRect(x: 190, y: 25, width: 900, height: 750))
+
+        // Unreachable cases: titlebar pushed below visibleFrame bottom, above screen top, or zero size.
+        XCTAssertFalse(SettingsWindowPlacement.isFrameReachable(
+            NSRect(x: 200, y: -490, width: 760, height: 520),
+            on: [primary]
+        ))
+        XCTAssertFalse(SettingsWindowPlacement.isFrameReachable(
+            NSRect(x: 200, y: 400, width: 760, height: 520),
+            on: [primary]
+        ))
+        XCTAssertFalse(SettingsWindowPlacement.isFrameReachable(
+            NSRect(x: 200, y: 200, width: 0, height: 520),
+            on: [primary]
+        ))
+    }
+
+    func testPlacementCenteredFrameOnSmallScreenClampsToMinSizeAndAnchorsTopEdge() {
+        let smallVisible = NSRect(x: 100, y: 50, width: 500, height: 350)
+        let frame = SettingsWindowPlacement.centeredFrame(
+            size: NSSize(width: 760, height: 520),
+            minSize: NSSize(width: 660, height: 440),
+            in: smallVisible
+        )
+        XCTAssertEqual(frame, NSRect(x: 100, y: -40, width: 660, height: 440))
+        XCTAssertEqual(frame.maxY, smallVisible.maxY)
+    }
+
+    // MARK: - window placement (AppKit integration)
+
+    func testWindowDisablesCascadeAndReleaseWhenClosed() throws {
+        let controller = makeController()
+        let window = try XCTUnwrap(controller.window)
+        XCTAssertFalse(controller.shouldCascadeWindows)
+        XCTAssertFalse(window.isReleasedWhenClosed)
+        XCTAssertNil(controller.savedWindowFrame)
+    }
+
+    func testFirstPresentCentersWindowAndRecordsSavedFrame() throws {
+        try XCTSkipIf(NSScreen.screens.isEmpty, "当前测试环境没有可用屏幕")
+        let screen = NSScreen.main ?? NSScreen.screens[0]
+        let geometry = SettingsScreenGeometry(screen: screen)
+        let env = SettingsScreenEnvironment(
+            mainScreen: { geometry },
+            mouseLocation: { NSPoint(x: geometry.frame.midX, y: geometry.frame.midY) },
+            screens: { [geometry] }
+        )
+
+        let controller = makeController(screenEnvironment: env)
+        let window = try XCTUnwrap(controller.window)
+        controller.present(preferredScreen: screen)
+
+        XCTAssertTrue(window.isVisible)
+        let visible = screen.visibleFrame
+        let frame = window.frame
+        XCTAssertGreaterThanOrEqual(frame.minX, visible.minX - 1)
+        XCTAssertLessThanOrEqual(frame.maxX, visible.maxX + 1)
+        if frame.width <= visible.width {
+            XCTAssertEqual(frame.midX, visible.midX, accuracy: 2.0, "首次打开应水平居中于聚焦屏幕")
+        }
+        if frame.height <= visible.height {
+            XCTAssertEqual(frame.midY, visible.midY, accuracy: 2.0, "首次打开应垂直居中于聚焦屏幕")
+        }
+        XCTAssertEqual(controller.savedWindowFrame, frame)
+    }
+
+    func testReopenPreservesMovedPositionInSessionAndNewControllerResetsToCenter() throws {
+        try XCTSkipIf(NSScreen.screens.isEmpty, "当前测试环境没有可用屏幕")
+        let screen = NSScreen.main ?? NSScreen.screens[0]
+        let geometry = SettingsScreenGeometry(screen: screen)
+        let env = SettingsScreenEnvironment(
+            mainScreen: { geometry },
+            mouseLocation: { NSPoint(x: geometry.frame.midX, y: geometry.frame.midY) },
+            screens: { [geometry] }
+        )
+
+        let controller = makeController(screenEnvironment: env)
+        let window = try XCTUnwrap(controller.window)
+        controller.present(preferredScreen: screen)
+        let initialFrame = window.frame
+
+        let visible = screen.visibleFrame
+        let movedOrigin = NSPoint(
+            x: visible.minX + 24,
+            y: visible.maxY - initialFrame.height - 24
+        )
+        window.setFrameOrigin(movedOrigin)
+        let movedFrame = window.frame
+        XCTAssertNotEqual(movedFrame.origin, initialFrame.origin)
+        XCTAssertEqual(controller.savedWindowFrame, movedFrame, "窗口移动后应立即记录会话内位置")
+
+        let closed = expectation(forNotification: .configWindowClosed, object: controller, handler: nil)
+        window.close()
+        wait(for: [closed], timeout: 1)
+        XCTAssertEqual(controller.savedWindowFrame, movedFrame, "关闭窗口后仍应保留位置")
+
+        controller.present(preferredScreen: screen)
+        XCTAssertEqual(window.frame, movedFrame, "应用保持后台运行重新打开设置时应恢复上次位置")
+
+        controller.present(tab: .tunnels, preferredScreen: screen)
+        XCTAssertEqual(window.frame, movedFrame, "窗口已打开时切换标签不应移动位置")
+
+        // Simulate a fresh launch after overall app quit.
+        let freshController = makeController(screenEnvironment: env)
+        let freshWindow = try XCTUnwrap(freshController.window)
+        XCTAssertNil(freshController.savedWindowFrame)
+        freshController.present(preferredScreen: screen)
+        XCTAssertEqual(freshWindow.frame.origin.x, initialFrame.origin.x, accuracy: 2.0)
+        XCTAssertEqual(freshWindow.frame.origin.y, initialFrame.origin.y, accuracy: 2.0)
     }
 }

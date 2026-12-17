@@ -450,4 +450,29 @@ final class DaemonControllerTests: XCTestCase {
         XCTAssertFalse(outcome.isApplied)
         XCTAssertEqual(outcome.statusText, "配置已保存，但守护进程未能应用（配置文件无法读取）")
     }
+
+    func testStopAsyncTerminatesDaemonOffMainThreadAndCallsCompletionOnMain() throws {
+        let system = FakeSystem()
+        system.lockPID = 501
+        system.alivePIDs = [501]
+        let controller = makeController(system: system)
+        try DaemonOwner.write(DaemonOwner(daemonPID: 501, appPID: 777), to: makePaths().ownerPath)
+
+        let done = expectation(description: "stop completion called on main thread")
+        var resultGone = false
+        var completedOnMain = false
+        controller.stop(grace: 2) { gone in
+            resultGone = gone
+            completedOnMain = Thread.isMainThread
+            done.fulfill()
+        }
+
+        wait(for: [done], timeout: 5)
+        XCTAssertTrue(resultGone)
+        XCTAssertTrue(completedOnMain)
+        XCTAssertEqual(system.terminateCallCount, 1)
+        XCTAssertTrue(system.alivePIDs.isEmpty)
+        XCTAssertNil(controller.ownedDaemonPID)
+        XCTAssertNil(DaemonOwner.read(path: makePaths().ownerPath))
+    }
 }

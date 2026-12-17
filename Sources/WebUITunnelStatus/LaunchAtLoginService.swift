@@ -158,20 +158,26 @@ struct LiveLaunchAtLoginBackend: LaunchAtLoginBackend {
             return .unavailable(reason: Self.bundleRequiredMessage)
         }
         if #available(macOS 13.0, *) {
-            switch SMAppService.mainApp.status {
-            case .enabled:
-                return .enabled
-            case .requiresApproval:
-                return .requiresApproval
-            case .notRegistered:
-                return .disabled
-            case .notFound:
-                return .unavailable(reason: "无法定位当前应用包")
-            @unknown default:
-                return .unavailable(reason: "系统登录项状态未知")
-            }
+            return Self.status(from: SMAppService.mainApp.status)
         } else {
             return LaunchAgentLaunchAtLoginBackend().currentStatus()
+        }
+    }
+
+    @available(macOS 13.0, *)
+    static func status(from serviceStatus: SMAppService.Status) -> LaunchAtLoginStatus {
+        switch serviceStatus {
+        case .enabled:
+            return .enabled
+        case .requiresApproval:
+            return .requiresApproval
+        case .notRegistered, .notFound:
+            // macOS returns `.notFound` for a valid app bundle that has never
+            // been registered in BTM yet; treat it as off so the user can
+            // flip the switch and call `register()`.
+            return .disabled
+        @unknown default:
+            return .unavailable(reason: "系统登录项状态未知")
         }
     }
 
@@ -180,7 +186,14 @@ struct LiveLaunchAtLoginBackend: LaunchAtLoginBackend {
             throw LaunchAtLoginError(message: Self.bundleRequiredMessage)
         }
         if #available(macOS 13.0, *) {
-            try SMAppService.mainApp.register()
+            do {
+                try SMAppService.mainApp.register()
+            } catch {
+                if SMAppService.mainApp.status == .requiresApproval {
+                    return
+                }
+                throw error
+            }
         } else {
             try LaunchAgentLaunchAtLoginBackend().register()
         }
@@ -191,6 +204,10 @@ struct LiveLaunchAtLoginBackend: LaunchAtLoginBackend {
             throw LaunchAtLoginError(message: Self.bundleRequiredMessage)
         }
         if #available(macOS 13.0, *) {
+            let status = SMAppService.mainApp.status
+            if status == .notRegistered || status == .notFound {
+                return
+            }
             try SMAppService.mainApp.unregister()
         } else {
             try LaunchAgentLaunchAtLoginBackend().unregister()
