@@ -27,12 +27,14 @@ final class PanelViewControllerTests: XCTestCase {
 
     private func makeController(
         onRestart: @escaping () -> Void = {},
+        onOpenSettings: @escaping () -> Void = {},
         onQuit: @escaping () -> Void = {}
     ) -> PanelViewController {
         let viewModel = StatusViewModel(paths: makePaths())
         let actions = PanelActions(
             openTunnel: { _ in },
             copyTunnel: { _ in },
+            openSettings: onOpenSettings,
             openConfiguration: {},
             openLogs: {},
             addTunnel: {},
@@ -181,5 +183,49 @@ final class PanelViewControllerTests: XCTestCase {
 
         XCTAssertTrue(quitButton.sendAction(quitButton.action, to: quitButton.target))
         XCTAssertEqual(quitCount, 1)
+    }
+
+    func testSettingsButtonIsInFooterAlwaysEnabledAndTriggersAction() throws {
+        var settingsCount = 0
+        let vc = makeController(onOpenSettings: { settingsCount += 1 })
+        vc.refresh()
+
+        let settingsButton = try XCTUnwrap(vc.settingsButton)
+        XCTAssertNotNil(settingsButton.image)
+        XCTAssertEqual(settingsButton.toolTip, "设置")
+        XCTAssertEqual(settingsButton.accessibilityLabel(), "设置")
+        XCTAssertEqual(settingsButton.normalTintColor, .secondaryLabelColor)
+        XCTAssertTrue(settingsButton.isEnabled, "无隧道时设置按钮仍可用")
+
+        XCTAssertTrue(settingsButton.sendAction(settingsButton.action, to: settingsButton.target))
+        XCTAssertEqual(settingsCount, 1)
+
+        try "broken-line\n".write(
+            toFile: workDir + "/targets.conf",
+            atomically: true,
+            encoding: .utf8
+        )
+        vc.refresh()
+        XCTAssertTrue(settingsButton.isEnabled, "配置损坏时设置按钮仍可用")
+
+        XCTAssertTrue(settingsButton.sendAction(settingsButton.action, to: settingsButton.target))
+        XCTAssertEqual(settingsCount, 2)
+    }
+
+    func testFooterRemovesTextConfigAndLogButtons() throws {
+        let vc = makeController()
+        vc.refresh()
+
+        let allButtons = buttons(in: vc.view)
+        XCTAssertFalse(allButtons.contains { $0.title == "隧道配置" }, "页脚不应再有隧道配置文字按钮")
+        XCTAssertFalse(allButtons.contains { $0.title == "隧道日志" }, "页脚不应再有隧道日志文字按钮")
+
+        let settingsButton = try XCTUnwrap(vc.settingsButton)
+        let restartButton = try XCTUnwrap(vc.restartButton)
+        let quitButton = try XCTUnwrap(vc.quitButton)
+        XCTAssertTrue(allButtons.contains { $0 === settingsButton })
+        XCTAssertTrue(allButtons.contains { $0 === restartButton })
+        XCTAssertTrue(allButtons.contains { $0 === quitButton })
+        XCTAssertEqual(quitButton.title, "退出")
     }
 }

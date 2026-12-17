@@ -8,8 +8,9 @@ targets.conf ──解析──▶ [TargetConfig] ──守护进程 webui-tunne
      │               status/<名字>  up|connecting|down|<epoch>|detail   magpie-web-tunnel-<名字>.log
      │                       │
      │                       ▼  ~10s 轮询（面板打开时随刷新重建）
-     └── 隧道配置窗口 ◀── WebUITunnelStatus 菜单栏：喜鹊图标 + 弹出面板
-        隧道日志窗口          （就是 WebUI-Tunnel.app 本身；打开时拉起包内 webui-tunneld）
+     └── 设置窗口（通用 / 隧道配置 / 隧道日志） ◀── WebUITunnelStatus 菜单栏：喜鹊图标 + 弹出面板
+         ▲ 开机自启：SMAppService（macOS 13+）/ LaunchAgent（macOS 12）   （就是 WebUI-Tunnel.app 本身；
+                                                                          打开时拉起包内 webui-tunneld）
 ```
 
 ## Swift Package 布局
@@ -47,15 +48,27 @@ Sources/webui-tunneld/          # 隧道守护进程（打包成 WebUI-Tunnel.ap
 Sources/WebUITunnelStatus/      # 菜单栏入口（WebUI-Tunnel.app 的 CFBundleExecutable）
 ├── PanelModel.swift             #   纯模型：TunnelConnectionState / TunnelRow / PanelEmptyState
 │                                #   PanelStateBuilder：配置 + 状态 → 副标题、空态、图标状态
-├── PanelViewController.swift    #   弹出面板：概况、隧道行、空态按钮、隧道配置/隧道日志/更多
+├── PanelViewController.swift    #   弹出面板：概况、右上角重启图标、隧道行、空态按钮、
+│                                #   左下角纯齿轮设置按钮、右下角「退出」
+├── PopoverDismissalPolicy.swift #   弹出面板关闭策略：外部点击与单独 Esc 关闭，
+│                                #   其他按键和应用失活快捷键不关闭
+├── SettingsWindowController.swift # 统一设置窗口：NSToolbar .preference 三标签
+│                                #   （通用/隧道配置/隧道日志）、⌘1–⌘3、⌘W
+├── GeneralSettingsViewController.swift # 设置窗口「通用」标签页：「开机自动启动」开关、
+│                                #   登录项批准指引与「打开登录项设置」
+├── LaunchAtLoginService.swift   #   开机自启：macOS 13+ SMAppService.mainApp，
+│                                #   macOS 12 回退 LaunchAgent
 ├── ConfigEditorModel.swift      #   配置窗口的视图无关模型：表单、待删除确认、保存结果
-├── ConfigWindowController.swift #   配置窗口：列表 + 表单、草稿、冲突提示、保存并应用
-├── LogWindowController.swift    #   日志窗口：来源下拉、跟随/暂停/搜索/复制、轮转后继续
+├── ConfigWindowController.swift #   设置窗口「隧道配置」标签页（ConfigTabViewController）：
+│                                #   列表 + 表单、草稿跨标签保留与「隧道配置 •」标记、
+│                                #   冲突提示、保存并应用
+├── LogWindowController.swift    #   设置窗口「隧道日志」标签页（LogTabViewController）：
+│                                #   来源下拉、跟随/暂停/搜索/复制、轮转后继续；仅可见时轮询
 ├── MenuIcon.swift               #   菜单栏模板图：读 MenuIcon-<state>.png，缺失时用绘制兜底
 ├── DaemonController.swift       #   守护生命周期：归属判断（daemon.owner）、立即重读确认、
 │                                #   重启/停止；App 退出时结束守护
 ├── StatusViewModel.swift        #   读配置 + 状态目录 → PanelState（缺文件 = 零目标）
-├── AppDelegate.swift            #   NSStatusItem/NSPopover 接线、两个窗口复用、退出确认
+├── AppDelegate.swift            #   NSStatusItem/NSPopover 接线、设置窗口复用与标签跳转、退出确认
 └── main.swift                   #   CLI/env 路径覆盖 + --smoke-test 无头模式
 
 resources/icon/                  # 图标唯一来源（SVG）+ 生成的模板 PNG
