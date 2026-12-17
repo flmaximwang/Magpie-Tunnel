@@ -11,6 +11,8 @@ struct DaemonOptions {
     var sshBinary: String?
     var pollInterval: TimeInterval = 0.5
     var reloadInterval: TimeInterval = 20
+    var healthCheckInterval: TimeInterval = 10
+    var probeSettleTimeout: TimeInterval = 0.8
     var useDefaultTargetsWhenMissing = true
     /// PID of the menu-bar app that owns this daemon. When set, the daemon
     /// records the binding and exits as soon as the app goes away.
@@ -30,6 +32,8 @@ struct DaemonOptions {
       --ssh-bin <path>        ssh 可执行文件 (默认 /usr/bin/ssh)
       --poll-interval <sec>   端口探测间隔 (默认 0.5)
       --reload-interval <sec> 配置热重载间隔 (默认 20)
+      --health-interval <sec> 远端目标监听复查间隔 (默认 10)
+      --probe-settle <sec>    远端目标探测观察窗口 (默认 0.8)
       --owner-pid <pid>       绑定到该菜单栏 App；App 消失后守护自动退出
       --no-default-targets    配置文件缺失时不回退到内置默认目标
       -h, --help              显示本帮助
@@ -70,6 +74,18 @@ struct DaemonOptions {
                     exit(64)
                 }
                 options.reloadInterval = v
+            case "--health-interval":
+                guard let v = Double(nextValue(arg)), v >= 0.1, v <= 3600 else {
+                    FileHandle.standardError.write("webui-tunneld: --health-interval 需要一个 0.1...3600 的秒数\n".data(using: .utf8)!)
+                    exit(64)
+                }
+                options.healthCheckInterval = v
+            case "--probe-settle":
+                guard let v = Double(nextValue(arg)), v >= 0.05, v <= 10 else {
+                    FileHandle.standardError.write("webui-tunneld: --probe-settle 需要一个 0.05...10 的秒数\n".data(using: .utf8)!)
+                    exit(64)
+                }
+                options.probeSettleTimeout = v
             case "--owner-pid":
                 guard let v = Int32(nextValue(arg)), v > 0 else {
                     FileHandle.standardError.write("webui-tunneld: --owner-pid 需要一个正整数\n".data(using: .utf8)!)

@@ -9,8 +9,10 @@ import Glibc
 /// One parsed `status/<name>` record.
 ///
 /// Wire format (unchanged from the legacy bash daemon, one line per file):
-/// - up:   `up|<epoch>|port=<port>`
-/// - down: `down|<epoch>|<reason>`
+/// - connecting:  `connecting|<epoch>|`
+/// - up:          `up|<epoch>|port=<port>`
+/// - target_down: `target_down|<epoch>|<detail>`
+/// - down:        `down|<epoch>|<reason>`
 /// Unknown states from older/newer writers are preserved verbatim.
 public struct StatusRecord: Equatable {
     public var state: String
@@ -30,6 +32,10 @@ public struct StatusRecord: Equatable {
     /// string written by a foreign process) is not "connecting".
     public var isConnecting: Bool { state == "connecting" }
 
+    /// True when the local `ssh -L` port is open, but probing through the tunnel
+    /// shows the remote target service is not listening.
+    public var isTargetDown: Bool { state == "target_down" }
+
     /// Port from an `up` record's `port=<n>` detail, if parseable.
     public var port: Int? {
         guard isUp, detail.hasPrefix("port=") else { return nil }
@@ -47,6 +53,16 @@ public struct StatusRecord: Equatable {
     /// probed. The empty detail keeps the line shape identical to `up`/`down`.
     public static func connecting(epoch: Int? = nil) -> StatusRecord {
         StatusRecord(state: "connecting", epoch: epoch ?? Int(Date().timeIntervalSince1970), detail: "")
+    }
+
+    /// `target_down` record: `target_down|<epoch>|<detail>`
+    public static func targetDown(detail: String = "", epoch: Int? = nil) -> StatusRecord {
+        StatusRecord(state: "target_down", epoch: epoch ?? Int(Date().timeIntervalSince1970), detail: detail)
+    }
+
+    /// `target_down` record formatted with the remote port: `target_down|<epoch>|远端 :<remotePort>`
+    public static func targetDown(remotePort: Int, epoch: Int? = nil) -> StatusRecord {
+        targetDown(detail: "远端 :\(remotePort)", epoch: epoch)
     }
 
     /// `down` record: `down|<epoch>|<reason>`

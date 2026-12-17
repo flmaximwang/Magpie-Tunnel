@@ -96,13 +96,50 @@ final class WebUITunnelDaemonIntegrationTests: XCTestCase {
     case "$MODE" in
       healthy)
         while true; do
-          /usr/bin/nc -l 127.0.0.1 "$LP" >/dev/null 2>&1
+          /usr/bin/nc -d -l 127.0.0.1 "$LP" >/dev/null 2>&1
           sleep 0.05
         done
         ;;
       flap)
-        /usr/bin/nc -l 127.0.0.1 "$LP" >/dev/null 2>&1
+        /usr/bin/nc -d -l 127.0.0.1 "$LP" >/dev/null 2>&1
         exit 0
+        ;;
+      dynamic)
+        exec /usr/bin/python3 -u -c '
+    import os, signal, socket, sys, threading
+    port = int(sys.argv[1])
+    state_file = sys.argv[2]
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", port))
+    srv.listen(16)
+    def shutdown(*_):
+        try: srv.close()
+        except Exception: pass
+        os._exit(0)
+    signal.signal(signal.SIGTERM, shutdown)
+    signal.signal(signal.SIGINT, shutdown)
+    def hold(conn):
+        try:
+            while conn.recv(1024):
+                pass
+        except Exception:
+            pass
+        finally:
+            try: conn.close()
+            except Exception: pass
+    while True:
+        conn, _ = srv.accept()
+        try:
+            state = open(state_file).read().strip()
+        except Exception:
+            state = "up"
+        if state == "remote_down":
+            conn.close()
+        else:
+            t = threading.Thread(target=hold, args=(conn,), daemon=True)
+            t.start()
+    ' "$LP" "$MOCK_DIR/target_state"
         ;;
       fail)
         exit 7
@@ -159,6 +196,8 @@ final class WebUITunnelDaemonIntegrationTests: XCTestCase {
     @discardableResult
     private func launchDaemon(configPath: String, pollInterval: TimeInterval = 0.2,
                               reloadInterval: TimeInterval = 1,
+                              healthInterval: TimeInterval? = nil,
+                              probeSettle: TimeInterval = 0.25,
                               ownerPID: Int32? = nil) throws -> DaemonHandle {
         let mockBin = try writeMockSSH()
         let stderrPath = workDir + "/daemon.err"
@@ -174,8 +213,12 @@ final class WebUITunnelDaemonIntegrationTests: XCTestCase {
             "--ssh-bin", mockBin,
             "--poll-interval", String(pollInterval),
             "--reload-interval", String(reloadInterval),
+            "--probe-settle", String(probeSettle),
             "--no-default-targets",
         ]
+        if let healthInterval {
+            arguments.append(contentsOf: ["--health-interval", String(healthInterval)])
+        }
         if let ownerPID {
             arguments.append(contentsOf: ["--owner-pid", String(ownerPID)])
         }
@@ -273,7 +316,7 @@ final class WebUITunnelDaemonIntegrationTests: XCTestCase {
             !TCPProbe.canConnect(port: port, timeout: 0.5)
         }
         XCTAssertTrue(portClosed)
-        XCTAssertEqual(Self.pgrepMatches("nc -l 127.0.0.1 \(port)"), 0, "SIGTERM 后仍残留 nc 进程")
+        XCTAssertEqual(Self.pgrepMatches("nc -d -l 127.0.0.1 \(port)"), 0, "SIGTERM 后仍残留 nc 进程")
     }
 
     func testReconnectsAfterSSHExit() throws {
@@ -581,6 +624,50 @@ final class WebUITunnelDaemonIntegrationTests: XCTestCase {
             XCTAssertEqual(Self.pgrepMatches("127\\.0\\.0\\.1:\(port):127\\.0\\.0\\.1:22"), 0,
                            "端口 \(port) 对应的 mock ssh 不应残留")
         }
+    }
+
+    func testTargetDownDetectedAtStartupAndRecoversAndDropsWithoutRestartingSSH() throws {
+        try "dynamic".write(toFile: workDir + "/mock/mode", atomically: true, encoding: .utf8)
+        try "remote_down".write(toFile: workDir + "/mock/target_state", atomically: true, encoding: .utf8)
+        let port = try Self.freePort()
+        let configPath = try writeConfig(["t1|\(port)|mock@example.com|9090|"])
+
+        let handle = try launchDaemon(configPath: configPath,
+                                      pollInterval: 0.2,
+                                      healthInterval: 0.4,
+                                      probeSettle: 0.25)
+
+        let targetDown = waitUntil(timeout: 20, "启动时检测到远端目标未监听") {
+            let record = self.status("t1")
+            return record?.state == "target_down" && record?.detail == "远端 :9090"
+        }
+        XCTAssertTrue(targetDown, "状态: \(String(describing: status("t1"))) 日志: \(daemonLog())")
+        XCTAssertEqual(spawnCount(port: port), 1, "远端未监听时不应反复重启 ssh")
+
+        try "up".write(toFile: workDir + "/mock/target_state", atomically: true, encoding: .utf8)
+        let recovered = waitUntil(timeout: 15, "远端恢复监听后自动变为 up") {
+            self.status("t1")?.isUp == true && self.status("t1")?.port == port
+        }
+        XCTAssertTrue(recovered, "状态: \(String(describing: status("t1"))) 日志: \(daemonLog())")
+        XCTAssertEqual(spawnCount(port: port), 1, "恢复监听过程中应复用同一条 ssh 隧道")
+
+        try "remote_down".write(toFile: workDir + "/mock/target_state", atomically: true, encoding: .utf8)
+        let droppedAgain = waitUntil(timeout: 15, "远端再次停止监听后切回 target_down") {
+            let record = self.status("t1")
+            return record?.state == "target_down" && record?.detail == "远端 :9090"
+        }
+        XCTAssertTrue(droppedAgain, "状态: \(String(describing: status("t1"))) 日志: \(daemonLog())")
+        XCTAssertEqual(spawnCount(port: port), 1, "远端停止监听后仍应保持 ssh 隧道等待恢复")
+
+        let log = daemonLog()
+        XCTAssertTrue(log.contains("未监听"), "日志应记录未监听: \(log)")
+        XCTAssertTrue(log.contains("已恢复监听"), "日志应记录已恢复监听: \(log)")
+
+        terminateDaemon(handle)
+        XCTAssertEqual(handle.process.terminationStatus, 0)
+        let down = status("t1")
+        XCTAssertEqual(down?.state, "down")
+        XCTAssertEqual(down?.detail, "守护退出")
     }
 
     // MARK: - misc

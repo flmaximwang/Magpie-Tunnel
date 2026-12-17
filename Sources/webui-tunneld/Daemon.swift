@@ -302,7 +302,9 @@ final class Daemon {
                                          paths: paths,
                                          statusStore: statusStore,
                                          mainLog: logger,
-                                         pollInterval: options.pollInterval)
+                                         pollInterval: options.pollInterval,
+                                         healthCheckInterval: options.healthCheckInterval,
+                                         probeSettleTimeout: options.probeSettleTimeout)
         supervisors[target.name] = supervisor
         supervisor.start()
     }

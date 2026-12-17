@@ -18,6 +18,8 @@ final class TargetSupervisor {
     private let statusStore: StatusStore
     private let mainLog: RotatingFileLogger
     private let pollInterval: TimeInterval
+    private let healthCheckInterval: TimeInterval
+    private let probeSettleTimeout: TimeInterval
 
     private let stateLock = NSLock()
     private var stoppedFlag = false
@@ -28,6 +30,7 @@ final class TargetSupervisor {
     static let reconnectBackoffBase: TimeInterval = 5
     static let reconnectBackoffMax: TimeInterval = 60
     static let uptimeResetsBackoff: TimeInterval = 60
+    static let targetDownRetryInterval: TimeInterval = 5.0
 
     var isStopped: Bool {
         stateLock.lock()
@@ -35,13 +38,22 @@ final class TargetSupervisor {
         return stoppedFlag
     }
 
-    init(target: TargetConfig, sshBinary: String, paths: TunnelPaths, statusStore: StatusStore, mainLog: RotatingFileLogger, pollInterval: TimeInterval) {
+    init(target: TargetConfig,
+         sshBinary: String,
+         paths: TunnelPaths,
+         statusStore: StatusStore,
+         mainLog: RotatingFileLogger,
+         pollInterval: TimeInterval,
+         healthCheckInterval: TimeInterval = 10,
+         probeSettleTimeout: TimeInterval = 0.8) {
         self.target = target
         self.sshBinary = sshBinary
         self.paths = paths
         self.statusStore = statusStore
         self.mainLog = mainLog
         self.pollInterval = pollInterval
+        self.healthCheckInterval = healthCheckInterval
+        self.probeSettleTimeout = probeSettleTimeout
     }
 
     func start() {
@@ -123,15 +135,32 @@ final class TargetSupervisor {
             // only interval the UI is allowed to call "连接中".
             statusStore.write(name: target.name, record: .connecting())
 
-            // Probe the local port for up to 60 poll intervals (legacy: 60 × 0.5s).
-            var markedUp = false
+            // Probe the local port for up to 60 poll intervals (legacy: 60 × 0.5s),
+            // distinguishing remote-target-down (immediate EOF) from full reachability.
+            enum EstablishedState {
+                case up
+                case targetDown
+            }
+
+            var establishedState: EstablishedState?
             for _ in 0..<60 {
                 if isStopped { break }
                 if child.tryWait() != nil { break } // child already died
-                if TCPProbe.canConnect(port: target.localPort, timeout: 1.0) {
-                    markedUp = true
+                let probe = TCPProbe.probeTunnel(port: target.localPort,
+                                                 connectTimeout: 1.0,
+                                                 settleTimeout: probeSettleTimeout,
+                                                 shouldCancel: { [weak self] in self?.isStopped ?? true })
+                if isStopped { break }
+                if child.tryWait() != nil { break }
+                switch probe {
+                case .reachable:
+                    establishedState = .up
+                case .remoteUnreachable:
+                    establishedState = .targetDown
+                case .localClosed:
                     break
                 }
+                if establishedState != nil { break }
                 if !interruptibleSleep(pollInterval) { break }
             }
 
@@ -141,19 +170,95 @@ final class TargetSupervisor {
                 break
             }
 
-            if markedUp {
-                statusStore.write(name: target.name, record: .up(port: target.localPort))
-                mainLog.log("[\(target.name)] 隧道就绪 127.0.0.1:\(target.localPort)")
+            let rc: Int32
+            if var currentState = establishedState {
                 lastUpAt = Date()
                 backoff = TargetSupervisor.reconnectBackoffBase
+
+                switch currentState {
+                case .up:
+                    statusStore.write(name: target.name, record: .up(port: target.localPort))
+                    mainLog.log("[\(target.name)] 隧道就绪 127.0.0.1:\(target.localPort)")
+                case .targetDown:
+                    statusStore.write(name: target.name, record: .targetDown(remotePort: target.remotePort))
+                    mainLog.log("[\(target.name)] 隧道已建立，远端目标 127.0.0.1:\(target.remotePort) 未监听")
+                }
+
+                // Periodically check whether the remote target service is listening while
+                // keeping the SSH tunnel open for automatic recovery.
+                var exitCode: Int32?
+                while !isStopped {
+                    let interval = (currentState == .targetDown)
+                        ? min(healthCheckInterval, TargetSupervisor.targetDownRetryInterval)
+                        : healthCheckInterval
+                    if let code = sleepUntilStoppedOrChildExits(interval, child: child) {
+                        exitCode = code
+                        break
+                    }
+                    if isStopped { break }
+
+                    let probe = TCPProbe.probeTunnel(port: target.localPort,
+                                                     connectTimeout: 1.0,
+                                                     settleTimeout: probeSettleTimeout,
+                                                     shouldCancel: { [weak self] in self?.isStopped ?? true })
+                    if isStopped { break }
+                    if let code = child.tryWait() {
+                        exitCode = code
+                        break
+                    }
+
+                    switch probe {
+                    case .reachable:
+                        if currentState != .up {
+                            currentState = .up
+                            statusStore.write(name: target.name, record: .up(port: target.localPort))
+                            mainLog.log("[\(target.name)] 远端目标已恢复监听 127.0.0.1:\(target.remotePort)")
+                        }
+                    case .remoteUnreachable:
+                        if currentState != .targetDown {
+                            if let code = sleepUntilStoppedOrChildExits(0.3, child: child) {
+                                exitCode = code
+                                break
+                            }
+                            if isStopped { break }
+                            let confirm = TCPProbe.probeTunnel(port: target.localPort,
+                                                               connectTimeout: 1.0,
+                                                               settleTimeout: probeSettleTimeout,
+                                                               shouldCancel: { [weak self] in self?.isStopped ?? true })
+                            if isStopped { break }
+                            if let code = child.tryWait() {
+                                exitCode = code
+                                break
+                            }
+                            if confirm == .remoteUnreachable {
+                                currentState = .targetDown
+                                statusStore.write(name: target.name, record: .targetDown(remotePort: target.remotePort))
+                                mainLog.log("[\(target.name)] 远端目标 127.0.0.1:\(target.remotePort) 未监听")
+                            }
+                        }
+                    case .localClosed:
+                        // While the child is still alive, treat transient local closures as
+                        // non-fatal and let the next check or child exit resolve it.
+                        break
+                    }
+                    if exitCode != nil { break }
+                }
+
+                if isStopped {
+                    child.signalGroup(SIGTERM)
+                    _ = child.wait()
+                    break
+                }
+                rc = exitCode ?? child.wait()
             } else {
                 let reason = child.isRunning ? "端口未就绪" : "ssh 启动失败"
                 statusStore.write(name: target.name, record: .down(reason: reason))
                 mainLog.log("[\(target.name)] \(reason)")
+
+                // Block until the ssh child exits (stop() kills it to unblock us).
+                rc = child.wait()
             }
 
-            // Block until the ssh child exits (stop() kills it to unblock us).
-            let rc = child.wait()
             if isStopped { break }
 
             statusStore.write(name: target.name, record: .down(reason: "ssh 断开 rc=\(rc)"))
@@ -177,5 +282,18 @@ final class TargetSupervisor {
             Thread.sleep(forTimeInterval: 0.05)
         }
         return !isStopped
+    }
+
+    /// Sleep until `seconds` elapse, `isStopped` flips, or `child` exits.
+    /// Returns the child's exit code immediately if it exits during the wait.
+    private func sleepUntilStoppedOrChildExits(_ seconds: TimeInterval, child: SSHProcess) -> Int32? {
+        let deadline = Date().addingTimeInterval(seconds)
+        while Date() < deadline {
+            if isStopped { return nil }
+            if let code = child.tryWait() { return code }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        if isStopped { return nil }
+        return child.tryWait()
     }
 }

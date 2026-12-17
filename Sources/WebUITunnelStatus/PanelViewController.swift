@@ -161,6 +161,8 @@ final class PanelViewController: NSViewController {
     private(set) var settingsButton: ClosureButton?
     private(set) var quitButton: ClosureButton?
 
+    var onStateRefreshed: ((PanelState) -> Void)?
+
     static let panelWidth: CGFloat = 360
 
     /// The state the body was last built from. `nil` until the first refresh,
@@ -319,9 +321,19 @@ final class PanelViewController: NSViewController {
     /// statuses — costs two label assignments and no view churn at all. That
     /// matters here: every rebuild invalidates the whole popover's layout, and
     /// the panel used to do it on every tick.
-    func refresh() {
-        guard isViewLoaded else { return }
+    @discardableResult
+    func refresh() -> PanelState? {
+        guard isViewLoaded else { return nil }
         let state = viewModel.refresh()
+        apply(state)
+        onStateRefreshed?(state)
+        return state
+    }
+
+    /// Apply an already-computed state snapshot so the panel and the menu-bar
+    /// status item stay synchronized on the exact same reading.
+    func apply(_ state: PanelState) {
+        guard isViewLoaded else { return }
         headerTitleLabel.stringValue = PanelState.appDisplayName
         headerSubtitleLabel.stringValue = state.subtitle
         headerIconView.image = MenuIcon.image(for: state.iconState)
@@ -503,7 +515,7 @@ final class TunnelRowView: NSView {
     static func color(for state: TunnelConnectionState) -> NSColor {
         switch state {
         case .connected: return .systemGreen
-        case .connecting: return .systemOrange
+        case .connecting, .targetUnreachable: return .systemOrange
         case .disconnected: return .systemRed
         case .unknown: return .systemGray
         }

@@ -6,12 +6,14 @@ import WebUITunnelCore
 /// owns the panel popover and the unified `SettingsWindowController`, and runs
 /// the app + daemon lifecycle.
 final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
-    private var statusItem: NSStatusItem?
+    private(set) var statusItem: NSStatusItem?
     private let viewModel: StatusViewModel
     private let refreshInterval: TimeInterval
     private var refreshTimer: Timer?
+    private var statusWatcher: StatusDirectoryWatcher?
+    private var wakeObserver: NSObjectProtocol?
     private let daemon: DaemonController
-    private var lastIconState: MenuIconState?
+    private(set) var lastIconState: MenuIconState?
     private var popover: NSPopover?
     private var panel: PanelViewController?
     private var popoverEventMonitors: [Any] = []
@@ -26,6 +28,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         super.init()
     }
 
+    deinit {
+        stopStatusObservations()
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem = item
@@ -38,7 +44,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             button.sendAction(on: [.leftMouseUp])
         }
 
-        refreshIcon()
+        refreshStatusUI()
+
+        let watcher = StatusDirectoryWatcher(directory: viewModel.paths.statusDirectory) { [weak self] in
+            self?.refreshStatusUI()
+        }
+        watcher.start()
+        statusWatcher = watcher
+
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.refreshStatusUI()
+        }
 
         let timer = Timer(timeInterval: refreshInterval, target: self,
                           selector: #selector(tick(_:)), userInfo: nil, repeats: true)
@@ -75,6 +95,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         refreshTimer?.invalidate()
+        refreshTimer = nil
+        stopStatusObservations()
         removePopoverEventMonitors()
         // Belt and braces: the daemon also watches this PID, but a clean quit
         // must leave nothing behind if termination skipped the async path.
@@ -83,20 +105,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
     }
 
-    // MARK: - status item + panel
-
-    @objc private func tick(_ sender: Any?) {
-        refreshIcon()
-        if let popover, popover.isShown {
-            panel?.refresh()
+    private func stopStatusObservations() {
+        statusWatcher?.stop()
+        statusWatcher = nil
+        if let wakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
+            self.wakeObserver = nil
         }
     }
 
-    private func refreshIcon() {
+    // MARK: - status item + panel
+
+    @objc private func tick(_ sender: Any?) {
+        refreshStatusUI()
+    }
+
+    @discardableResult
+    func refreshStatusUI() -> PanelState {
         let state = viewModel.refresh()
-        if lastIconState != state.iconState {
+        applyStatusItem(for: state)
+        if let popover, popover.isShown {
+            panel?.apply(state)
+        }
+        return state
+    }
+
+    func applyStatusItem(for state: PanelState) {
+        let icon = MenuIcon.image(for: state.iconState)
+        if lastIconState != state.iconState || statusItem?.button?.image !== icon {
             lastIconState = state.iconState
-            statusItem?.button?.image = MenuIcon.image(for: state.iconState)
+            statusItem?.button?.image = icon
+            statusItem?.button?.needsDisplay = true
         }
         statusItem?.button?.setAccessibilityLabel(state.iconAccessibilityLabel)
     }
@@ -108,6 +147,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         guard let button = statusItem?.button else { return }
         let controller = PanelViewController(viewModel: viewModel, actions: panelActions())
+        controller.onStateRefreshed = { [weak self] state in
+            self?.applyStatusItem(for: state)
+        }
         let popover = NSPopover()
         // We dismiss on clicks outside the popover ourselves (see below). The
         // transient mode alone does not fire while this LSUIElement app is
@@ -227,9 +269,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         alert.addButton(withTitle: "重启")
         alert.addButton(withTitle: "取消")
         if alert.runModal() == .alertFirstButtonReturn {
-            daemon.restart()
-            refreshIcon()
-            panel?.refresh()
+            daemon.restart { [weak self] in
+                self?.refreshStatusUI()
+            }
+            refreshStatusUI()
         }
     }
 
@@ -290,6 +333,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         // while the daemon tears down ssh children in the background.
         refreshTimer?.invalidate()
         refreshTimer = nil
+        stopStatusObservations()
         closePopoverExplicitly()
         removePopoverEventMonitors()
         settingsWindow?.close()
@@ -335,8 +379,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             window = SettingsWindowController(paths: viewModel.paths,
                                               daemon: daemon,
                                               onSaved: { [weak self] in
-                self?.refreshIcon()
-                self?.panel?.refresh()
+                self?.refreshStatusUI()
             })
             settingsWindow = window
         }

@@ -5,7 +5,7 @@ targets.conf ──解析──▶ [TargetConfig] ──守护进程 webui-tunne
      ▲                       │                                            │
      │ 保存并应用             │ 20s 差量 reload / 0.25s 即时重读            │ TCP 探测 127.0.0.1:<lport>
      │ reload.request/ack     ▼                                            ▼
-     │               status/<名字>  up|connecting|down|<epoch>|detail   magpie-web-tunnel-<名字>.log
+     │               status/<名字>  up|connecting|target_down|down|<epoch>|detail   magpie-web-tunnel-<名字>.log
      │                       │
      │                       ▼  ~10s 轮询（面板打开时随刷新重建）
      └── 设置窗口（通用 / 隧道配置 / 隧道日志） ◀── WebUITunnelStatus 菜单栏：喜鹊图标 + 弹出面板
@@ -32,22 +32,22 @@ Sources/WebUITunnelCore/        # 核心库（全部纯逻辑，可测）
 ├── StatusStore.swift            #   status/<名字> 原子写（tmp+rename(2)）、容错读
 ├── RotatingFileLogger.swift     #   "[YYYY-MM-DD HH:MM:SS] msg"，>2MB → .1（覆盖旧 .1）
 ├── SingleInstanceLock.swift     #   flock 锁 + 识别旧版 tunnel.lock 目录锁 + isAlive(pid)
-├── TCPProbe.swift               #   非阻塞 connect + poll 探测
+├── TCPProbe.swift               #   非阻塞 connect + poll 探测，含远端目标就绪观察
 └── TunnelPaths.swift            #   全部路径常量 + MAGPIE_TUNNEL_* 环境变量覆盖
 
 Sources/webui-tunneld/          # 隧道守护进程（打包成 WebUI-Tunnel.app）
 ├── DaemonOptions.swift          #   CLI 解析（--config 等，错误 exit 64）
 ├── SSHProcess.swift             #   posix_spawnp + 独立进程组 + dup2 到隧道日志；
 │                                #   ssh 参数与旧 bash 版逐字节一致（BatchMode 等硬化项）
-├── TargetSupervisor.swift       #   每目标一个线程：spawn → 写 connecting → 探测就绪 → 写状态
-│                                #   → 阻塞等待 → down "ssh 断开 rc=<n>" → 指数退避重连（5s→60s）
+├── TargetSupervisor.swift       #   每目标一个线程：spawn → 写 connecting → 端到端探测（up / target_down）
+│                                #   → 定期复查远端监听与自动恢复 → down "ssh 断开 rc=<n>" → 指数退避重连
 ├── Daemon.swift                 #   单实例锁、SIGTERM/SIGINT 优雅退出（杀整个子进程组）、
 │                                #   20s 差量 reload + 0.25s 即时重读请求、App 归属看门狗
 └── main.swift                   #   入口
 
 Sources/WebUITunnelStatus/      # 菜单栏入口（WebUI-Tunnel.app 的 CFBundleExecutable）
 ├── PanelModel.swift             #   纯模型：TunnelConnectionState / TunnelRow / PanelEmptyState
-│                                #   PanelStateBuilder：配置 + 状态 → 副标题、空态、图标状态
+│                                #   PanelStateBuilder：配置 + 状态 → 副标题、空态、图标状态（含目标未监听）
 ├── PanelViewController.swift    #   弹出面板：概况、右上角重启与齿轮设置图标、
 │                                #   隧道行、空态按钮、右下角「退出」
 ├── PopoverDismissalPolicy.swift #   弹出面板关闭策略：外部点击与单独 Esc 关闭，

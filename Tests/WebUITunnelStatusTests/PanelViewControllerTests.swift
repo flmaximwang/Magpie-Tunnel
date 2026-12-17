@@ -238,4 +238,37 @@ final class PanelViewControllerTests: XCTestCase {
         XCTAssertEqual(footerButtons.count, 1, "底栏应仅保留退出按钮")
         XCTAssertTrue(footerButtons[0] === quitButton)
     }
+
+    func testTargetUnreachableRowShowsOrangeStateAndDisablesBrowserActions() throws {
+        try "ui|8788|user@host|8788|\nmihomo|9091|user@host|9090|||background\n".write(
+            toFile: workDir + "/targets.conf",
+            atomically: true,
+            encoding: .utf8
+        )
+        try "target_down|1700000000|远端 :8788\n".write(
+            toFile: workDir + "/status/ui", atomically: true, encoding: .utf8
+        )
+        try "target_down|1700000000|远端 :9090\n".write(
+            toFile: workDir + "/status/mihomo", atomically: true, encoding: .utf8
+        )
+
+        let vc = makeController()
+        let state = vc.refresh()
+
+        XCTAssertEqual(state?.iconState, .degraded)
+        XCTAssertEqual(TunnelRowView.color(for: .targetUnreachable(reason: "远端 :9090")), .systemOrange)
+
+        let allLabels = labels(in: vc.view)
+        XCTAssertTrue(allLabels.contains("目标未监听"))
+        XCTAssertTrue(allLabels.contains("· 远端 :8788"))
+        XCTAssertTrue(allLabels.contains("· 远端 :9090"))
+
+        let allButtons = buttons(in: vc.view)
+        let openButtons = allButtons.filter { $0.title == "打开页面" }
+        let copyButtons = allButtons.filter { $0.title == "复制链接" }
+        XCTAssertEqual(openButtons.count, 1)
+        XCTAssertEqual(copyButtons.count, 1)
+        XCTAssertFalse(openButtons[0].isEnabled, "远端未监听时应禁用打开页面")
+        XCTAssertFalse(copyButtons[0].isEnabled, "远端未监听时应禁用复制链接")
+    }
 }

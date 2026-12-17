@@ -3,26 +3,35 @@ import WebUITunnelCore
 
 /// The connection state of one tunnel, as the panel is allowed to describe it.
 ///
-/// The daemon only ever writes three things: `connecting`, `up`, `down` — and
-/// nothing at all. "Unknown" is reserved for the two cases where there is no
+/// The daemon writes four things: `connecting`, `up`, `target_down`, `down` —
+/// and nothing else. "Unknown" is reserved for the two cases where there is no
 /// trustworthy record: no status file yet (right after launch), or a state
 /// string written by some other process. A broken configuration is reported by
 /// `PanelState` itself, never as a disconnection.
 enum TunnelConnectionState: Equatable {
-    /// The daemon probed the local port successfully.
+    /// The daemon probed the local port and remote forward successfully.
     case connected
     /// The daemon has spawned ssh and is still probing. Only this interval may
     /// be shown as "连接中".
     case connecting
+    /// The local SSH tunnel is open, but probing through it shows the remote
+    /// target port is not listening yet.
+    case targetUnreachable(reason: String?)
     /// The daemon reports a failure; `reason` is its short detail string.
     case disconnected(reason: String?)
     /// No usable status record.
     case unknown
 
+    var isTargetUnreachable: Bool {
+        if case .targetUnreachable = self { return true }
+        return false
+    }
+
     var label: String {
         switch self {
         case .connected: return "已连接"
         case .connecting: return "连接中"
+        case .targetUnreachable: return "目标未监听"
         case .disconnected: return "未连接"
         case .unknown: return "状态未知"
         }
@@ -30,8 +39,13 @@ enum TunnelConnectionState: Equatable {
 
     /// Short cause shown next to the state, never a paragraph.
     var detail: String? {
-        guard case .disconnected(let reason) = self, let reason, !reason.isEmpty else { return nil }
-        return reason
+        switch self {
+        case .disconnected(let reason), .targetUnreachable(let reason):
+            guard let reason, !reason.isEmpty else { return nil }
+            return reason
+        case .connected, .connecting, .unknown:
+            return nil
+        }
     }
 
     /// Map one status record onto the panel vocabulary. Anything the daemon did
@@ -41,6 +55,7 @@ enum TunnelConnectionState: Equatable {
         switch record.state {
         case "up": return .connected
         case "connecting": return .connecting
+        case "target_down": return .targetUnreachable(reason: record.detail.isEmpty ? nil : record.detail)
         case "down": return .disconnected(reason: record.detail.isEmpty ? nil : record.detail)
         default: return .unknown
         }
@@ -126,6 +141,7 @@ struct PanelState: Equatable {
     let configDiagnostics: [String]
 
     var connectedCount: Int { rows.filter(\.isConnectable).count }
+    var targetUnreachableCount: Int { rows.filter { $0.state.isTargetUnreachable }.count }
     var allUp: Bool { !rows.isEmpty && connectedCount == rows.count }
 
     var emptyState: PanelEmptyState {
@@ -155,6 +171,13 @@ struct PanelState: Equatable {
         if unknownCount == rows.count {
             return "\(rows.count) 条隧道，状态未知"
         }
+        let unreachableCount = targetUnreachableCount
+        if unreachableCount > 0 {
+            if connectedCount == 0 && unreachableCount == rows.count {
+                return "\(rows.count) 条隧道，目标未监听"
+            }
+            return "\(rows.count) 条隧道，\(connectedCount) 条已连接，\(unreachableCount) 条目标未监听"
+        }
         return "\(rows.count) 条隧道，\(connectedCount) 条已连接"
     }
 
@@ -170,6 +193,10 @@ struct PanelState: Equatable {
         if allUp { return "\(PanelState.appDisplayName)：全部隧道已连接" }
         if connectedCount == 0 && rows.allSatisfy({ $0.state == .unknown }) {
             return "\(PanelState.appDisplayName)：隧道状态未知"
+        }
+        let unreachableCount = targetUnreachableCount
+        if unreachableCount > 0 && connectedCount + unreachableCount == rows.count {
+            return "\(PanelState.appDisplayName)：\(connectedCount) 条已连接，\(unreachableCount) 条目标未监听"
         }
         return "\(PanelState.appDisplayName)：\(connectedCount) 条已连接，\(rows.count - connectedCount) 条异常"
     }

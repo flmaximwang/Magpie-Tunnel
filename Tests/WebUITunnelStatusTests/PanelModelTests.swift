@@ -22,6 +22,10 @@ final class PanelModelTests: XCTestCase {
     func testStateMapping() {
         XCTAssertEqual(TunnelConnectionState.from(.up(port: 3430)), .connected)
         XCTAssertEqual(TunnelConnectionState.from(.connecting()), .connecting)
+        XCTAssertEqual(TunnelConnectionState.from(.targetDown(remotePort: 9090)),
+                       .targetUnreachable(reason: "远端 :9090"))
+        XCTAssertEqual(TunnelConnectionState.from(.targetDown()),
+                       .targetUnreachable(reason: nil))
         XCTAssertEqual(TunnelConnectionState.from(.down(reason: "ssh 断开 rc=1")),
                        .disconnected(reason: "ssh 断开 rc=1"))
         XCTAssertEqual(TunnelConnectionState.from(.down(reason: "")), .disconnected(reason: nil))
@@ -36,14 +40,17 @@ final class PanelModelTests: XCTestCase {
     func testLabelsAreShortAndChinese() {
         XCTAssertEqual(TunnelConnectionState.connected.label, "已连接")
         XCTAssertEqual(TunnelConnectionState.connecting.label, "连接中")
+        XCTAssertEqual(TunnelConnectionState.targetUnreachable(reason: nil).label, "目标未监听")
         XCTAssertEqual(TunnelConnectionState.disconnected(reason: nil).label, "未连接")
         XCTAssertEqual(TunnelConnectionState.unknown.label, "状态未知")
     }
 
-    func testDetailOnlyForDisconnected() {
+    func testDetailForDisconnectedAndTargetUnreachable() {
         XCTAssertNil(TunnelConnectionState.connected.detail)
         XCTAssertNil(TunnelConnectionState.connecting.detail)
         XCTAssertNil(TunnelConnectionState.unknown.detail)
+        XCTAssertNil(TunnelConnectionState.targetUnreachable(reason: "").detail)
+        XCTAssertEqual(TunnelConnectionState.targetUnreachable(reason: "远端 :9090").detail, "远端 :9090")
         XCTAssertEqual(TunnelConnectionState.disconnected(reason: "端口被占用").detail, "端口被占用")
     }
 
@@ -215,5 +222,57 @@ final class PanelModelTests: XCTestCase {
                                                     statuses: [:],
                                                     diagnostics: ["第 2 行：错误"])
         XCTAssertTrue(partialBroken.canRestartTunnels)
+    }
+
+    // MARK: - target unreachable
+
+    func testTargetUnreachableMarksMenuDegradedAndDisablesBrowserActions() {
+        let webTarget = TargetConfig(name: "mihomo-ui", localPort: 8788, sshTarget: "user@host", remotePort: 8788)
+        let bgTarget = TargetConfig(name: "mihomo", localPort: 9091, sshTarget: "user@host", remotePort: 9090, type: .background)
+        let state = PanelStateBuilder.build(
+            targets: [webTarget, bgTarget],
+            statuses: [
+                "mihomo-ui": .up(port: 8788),
+                "mihomo": .targetDown(remotePort: 9090),
+            ]
+        )
+
+        XCTAssertFalse(state.allUp)
+        XCTAssertEqual(state.iconState, .degraded)
+        XCTAssertEqual(state.connectedCount, 1)
+        XCTAssertEqual(state.targetUnreachableCount, 1)
+        XCTAssertEqual(state.subtitle, "2 条隧道，1 条已连接，1 条目标未监听")
+        XCTAssertEqual(state.iconAccessibilityLabel, "WebUI-Tunnel：1 条已连接，1 条目标未监听")
+
+        let webOnlyUnreachable = PanelStateBuilder.build(
+            targets: [webTarget],
+            statuses: ["mihomo-ui": .targetDown(remotePort: 8788)]
+        )
+        XCTAssertEqual(webOnlyUnreachable.iconState, .degraded)
+        XCTAssertFalse(webOnlyUnreachable.rows[0].isConnectable)
+        XCTAssertTrue(webOnlyUnreachable.rows[0].showsBrowserActions)
+        XCTAssertFalse(webOnlyUnreachable.rows[0].canOpenInBrowser)
+        XCTAssertEqual(webOnlyUnreachable.rows[0].title, "mihomo-ui  127.0.0.1:8788  目标未监听：远端 :8788")
+        XCTAssertEqual(webOnlyUnreachable.subtitle, "1 条隧道，目标未监听")
+        XCTAssertEqual(webOnlyUnreachable.iconAccessibilityLabel, "WebUI-Tunnel：0 条已连接，1 条目标未监听")
+
+        let bgOnlyUnreachable = PanelStateBuilder.build(
+            targets: [bgTarget],
+            statuses: ["mihomo": .targetDown(remotePort: 9090)]
+        )
+        XCTAssertFalse(bgOnlyUnreachable.rows[0].showsBrowserActions)
+        XCTAssertFalse(bgOnlyUnreachable.rows[0].canOpenInBrowser)
+        XCTAssertFalse(bgOnlyUnreachable.rows[0].isConnectable)
+
+        let mixedWithDisconnected = PanelStateBuilder.build(
+            targets: [webTarget, bgTarget, target("other", port: 3430)],
+            statuses: [
+                "mihomo-ui": .up(port: 8788),
+                "mihomo": .targetDown(remotePort: 9090),
+                "other": .down(reason: "ssh 断开 rc=1"),
+            ]
+        )
+        XCTAssertEqual(mixedWithDisconnected.subtitle, "3 条隧道，1 条已连接，1 条目标未监听")
+        XCTAssertEqual(mixedWithDisconnected.iconAccessibilityLabel, "WebUI-Tunnel：1 条已连接，2 条异常")
     }
 }

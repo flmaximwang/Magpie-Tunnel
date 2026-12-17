@@ -75,6 +75,25 @@ final class StatusStoreTests: XCTestCase {
         XCTAssertNil(store.read(name: "a"))
     }
 
+    func testTargetDownRecordSerializesAndParses() {
+        let withPort = StatusRecord.targetDown(remotePort: 9090, epoch: 1731552002)
+        XCTAssertEqual(withPort.serialized, "target_down|1731552002|远端 :9090\n")
+
+        let parsedWithPort = StatusRecord.parse(withPort.serialized)
+        XCTAssertEqual(parsedWithPort?.state, "target_down")
+        XCTAssertEqual(parsedWithPort?.epoch, 1731552002)
+        XCTAssertEqual(parsedWithPort?.detail, "远端 :9090")
+        XCTAssertEqual(parsedWithPort?.isTargetDown, true)
+        XCTAssertEqual(parsedWithPort?.isUp, false)
+        XCTAssertNil(parsedWithPort?.port)
+
+        let generic = StatusRecord.targetDown(epoch: 1731552003)
+        XCTAssertEqual(generic.serialized, "target_down|1731552003|\n")
+        let parsedGeneric = StatusRecord.parse(generic.serialized)
+        XCTAssertEqual(parsedGeneric?.isTargetDown, true)
+        XCTAssertEqual(parsedGeneric?.detail, "")
+    }
+
     func testOverwriteReplacesPreviousStatus() throws {
         let store = try StatusStore(directory: dir)
         store.write(name: "a", record: .up(port: 1, epoch: 1))
