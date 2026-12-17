@@ -35,8 +35,6 @@ final class PanelViewControllerTests: XCTestCase {
             openTunnel: { _ in },
             copyTunnel: { _ in },
             openSettings: onOpenSettings,
-            openConfiguration: {},
-            openLogs: {},
             addTunnel: {},
             fixConfiguration: {},
             restartTunnels: onRestart,
