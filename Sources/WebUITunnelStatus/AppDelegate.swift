@@ -3,8 +3,8 @@ import WebUITunnelCore
 
 /// Menu bar wiring for the status app. All content decisions live in
 /// `PanelStateBuilder`/`StatusViewModel`; this layer renders the status item,
-/// owns the panel popover and the two reusable windows, and runs the app +
-/// daemon lifecycle.
+/// owns the panel popover and the unified `SettingsWindowController`, and runs
+/// the app + daemon lifecycle.
 final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var statusItem: NSStatusItem?
     private let viewModel: StatusViewModel
@@ -15,10 +15,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var popover: NSPopover?
     private var panel: PanelViewController?
     private var popoverEventMonitors: [Any] = []
-    private var popoverResignObserver: NSObjectProtocol?
+    private var isExplicitPopoverClose = false
 
-    private var configWindow: ConfigWindowController?
-    private var logWindow: LogWindowController?
+    private var settingsWindow: SettingsWindowController?
 
     init(viewModel: StatusViewModel, refreshInterval: TimeInterval, daemon: DaemonController) {
         self.viewModel = viewModel
@@ -93,7 +92,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     @objc private func togglePanel(_ sender: Any?) {
         if let popover, popover.isShown {
-            popover.performClose(sender)
+            closePopoverExplicitly()
             return
         }
         guard let button = statusItem?.button else { return }
@@ -108,12 +107,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover.contentViewController = controller
         NSApp.activate(ignoringOtherApps: true)
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        let popoverWindow = controller.view.window
+        popoverWindow?.makeKey()
+        popoverWindow?.makeFirstResponder(nil)
         self.popover = popover
         self.panel = controller
         installPopoverEventMonitors(for: popover, button: button)
     }
 
     // MARK: - popover dismissal
+
+    private func closePopoverExplicitly() {
+        guard let popover, popover.isShown else { return }
+        isExplicitPopoverClose = true
+        defer { isExplicitPopoverClose = false }
+        popover.performClose(nil)
+    }
+
+    func popoverShouldClose(_ popover: NSPopover) -> Bool {
+        PopoverDismissalPolicy.shouldAllowPopoverClose(isExplicitlyRequested: isExplicitPopoverClose)
+    }
 
     private func installPopoverEventMonitors(for popover: NSPopover, button: NSStatusBarButton) {
         removePopoverEventMonitors()
@@ -125,10 +138,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         // item's own button (that click is handled by togglePanel). Any other
         // window in the app counts as outside.
         if let local = NSEvent.addLocalMonitorForEvents(matching: mouseEvents, handler: { [weak self] event in
-            if event.window === popoverWindow || event.window === statusWindow {
-                return event
+            let isInside = (event.window === popoverWindow || event.window === statusWindow)
+            if PopoverDismissalPolicy.localMouseDecision(isPopoverOrStatusWindow: isInside) == .closePopover {
+                self?.closePopoverExplicitly()
             }
-            self?.closePopoverFromOutsideClick()
             return event
         }) {
             popoverEventMonitors.append(local)
@@ -138,29 +151,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         // item, another window). Global mouse monitors do not need accessibility
         // permission and are removed when the popover closes.
         if let global = NSEvent.addGlobalMonitorForEvents(matching: mouseEvents, handler: { [weak self] _ in
-            DispatchQueue.main.async { self?.closePopoverFromOutsideClick() }
+            DispatchQueue.main.async { self?.closePopoverExplicitly() }
         }) {
             popoverEventMonitors.append(global)
         }
 
         if let key = NSEvent.addLocalMonitorForEvents(matching: [.keyDown], handler: { [weak self] event in
-            if event.keyCode == 53 {
-                self?.closePopoverFromOutsideClick()
+            let isPopoverTarget = (event.window === popoverWindow || event.window === statusWindow || (event.window == nil && NSApp.keyWindow == nil))
+            switch PopoverDismissalPolicy.keyDecision(keyCode: event.keyCode,
+                                                      modifierFlags: event.modifierFlags,
+                                                      isPopoverOrStatusWindow: isPopoverTarget) {
+            case .closePopover:
+                self?.closePopoverExplicitly()
                 return nil
+            case .consumeWithoutClosing:
+                return nil
+            case .passThrough:
+                return event
             }
-            return event
         }) {
             popoverEventMonitors.append(key)
-        }
-
-        // Cmd-Tab, Mission Control and other activations that lose focus
-        // without a mouse-down inside this app.
-        popoverResignObserver = NotificationCenter.default.addObserver(
-            forName: NSApplication.didResignActiveNotification,
-            object: NSApp,
-            queue: .main
-        ) { [weak self] _ in
-            self?.closePopoverFromOutsideClick()
         }
     }
 
@@ -169,15 +179,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             NSEvent.removeMonitor(monitor)
         }
         popoverEventMonitors.removeAll()
-        if let observer = popoverResignObserver {
-            NotificationCenter.default.removeObserver(observer)
-            popoverResignObserver = nil
-        }
-    }
-
-    private func closePopoverFromOutsideClick() {
-        guard let popover, popover.isShown else { return }
-        popover.performClose(nil)
     }
 
     func popoverDidClose(_ notification: Notification) {
@@ -197,10 +198,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(url, forType: .string)
             },
-            openConfiguration: { [weak self] in self?.showConfigurationWindow() },
-            openLogs: { [weak self] in self?.showLogWindow(tunnel: nil) },
-            addTunnel: { [weak self] in self?.showConfigurationWindow(startWithNewTunnel: true) },
-            fixConfiguration: { [weak self] in self?.showConfigurationWindow() },
+            openSettings: { [weak self] in self?.showSettingsWindow(tab: .general) },
+            addTunnel: { [weak self] in self?.showSettingsWindow(tab: .tunnels, startWithNewTunnel: true) },
+            fixConfiguration: { [weak self] in self?.showSettingsWindow(tab: .tunnels) },
             restartTunnels: { [weak self] in self?.confirmRestartTunnels() },
             quit: { [weak self] in self?.confirmQuit() }
         )
@@ -232,7 +232,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         alert.messageText = "退出 \(PanelState.appDisplayName)？"
         alert.informativeText = "退出后守护进程和所有隧道连接都会结束。"
 
-        let hasDraft = configWindow?.hasUnsavedChanges == true
+        let hasDraft = settingsWindow?.hasUnsavedChanges == true
         if hasDraft {
             alert.informativeText += "隧道的配置改动还没有保存。"
             alert.addButton(withTitle: "保存并退出")
@@ -240,13 +240,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             alert.addButton(withTitle: "取消")
             switch alert.runModal() {
             case .alertFirstButtonReturn:
-                if let failure = configWindow?.saveForQuit() {
+                if let failure = settingsWindow?.saveForQuit() {
                     presentError("无法保存配置", failure)
                     return
                 }
-                configWindow?.discardDraftForQuit()
+                settingsWindow?.discardDraftForQuit()
             case .alertSecondButtonReturn:
-                configWindow?.discardDraftForQuit()
+                settingsWindow?.discardDraftForQuit()
             default:
                 return
             }
@@ -275,34 +275,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     // MARK: - windows
 
-    private func showConfigurationWindow(startWithNewTunnel: Bool = false) {
-        popover?.performClose(nil)
-        let window: ConfigWindowController
-        if let existing = configWindow {
+    private func showSettingsWindow(tab: SettingsTab, startWithNewTunnel: Bool = false, logTunnel: String? = nil) {
+        closePopoverExplicitly()
+        let window: SettingsWindowController
+        if let existing = settingsWindow {
             window = existing
         } else {
-            window = ConfigWindowController(paths: viewModel.paths,
-                                            daemon: daemon,
-                                            onSaved: { [weak self] in
+            window = SettingsWindowController(paths: viewModel.paths,
+                                              daemon: daemon,
+                                              onSaved: { [weak self] in
                 self?.refreshIcon()
                 self?.panel?.refresh()
             })
-            configWindow = window
+            settingsWindow = window
         }
-        window.present(startWithNewTunnel: startWithNewTunnel)
-        NSApp.activate(ignoringOtherApps: true)
-    }
-
-    private func showLogWindow(tunnel: String?) {
-        popover?.performClose(nil)
-        let window: LogWindowController
-        if let existing = logWindow {
-            window = existing
-        } else {
-            window = LogWindowController(paths: viewModel.paths)
-            logWindow = window
-        }
-        window.present(tunnel: tunnel)
+        window.present(tab: tab, startWithNewTunnel: startWithNewTunnel, logTunnel: logTunnel)
         NSApp.activate(ignoringOtherApps: true)
     }
 }

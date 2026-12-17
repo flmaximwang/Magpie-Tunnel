@@ -1,5 +1,6 @@
 import AppKit
 import XCTest
+@testable import WebUITunnelCore
 @testable import WebUITunnelStatus
 
 final class PopoverDismissalPolicyTests: XCTestCase {
@@ -154,5 +155,22 @@ final class PopoverDismissalPolicyTests: XCTestCase {
     func testPopoverCloseRequiresExplicitRequest() {
         XCTAssertTrue(PopoverDismissalPolicy.shouldAllowPopoverClose(isExplicitlyRequested: true))
         XCTAssertFalse(PopoverDismissalPolicy.shouldAllowPopoverClose(isExplicitlyRequested: false))
+    }
+
+    func testAppDelegatePopoverShouldCloseIsFalseForImplicitClose() throws {
+        _ = NSApplication.shared
+        let workDir = NSTemporaryDirectory() + "magpie-popover-policy-tests-" + UUID().uuidString
+        try FileManager.default.createDirectory(atPath: workDir + "/status",
+                                                withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: workDir) }
+        let tempPaths = TunnelPaths(configPath: workDir + "/targets.conf",
+                                    statusDirectory: workDir + "/status",
+                                    logDirectory: workDir + "/logs",
+                                    lockDirectory: workDir + "/lock",
+                                    sshBinary: "/usr/bin/ssh")
+        let delegate = AppDelegate(viewModel: StatusViewModel(paths: tempPaths),
+                                   refreshInterval: 10,
+                                   daemon: DaemonController(paths: tempPaths))
+        XCTAssertFalse(delegate.popoverShouldClose(NSPopover()))
     }
 }

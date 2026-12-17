@@ -7,36 +7,12 @@ struct PanelActions {
     let openTunnel: (String) -> Void
     let copyTunnel: (String) -> Void
     let openSettings: () -> Void
-    /// Transitional: kept until `AppDelegate` opens the unified Settings window.
-    let openConfiguration: () -> Void
-    /// Transitional: kept until `AppDelegate` opens the unified Settings window.
-    let openLogs: () -> Void
     /// "添加隧道" from the empty state; enters the new-tunnel form.
     let addTunnel: () -> Void
     /// "修正配置" from the broken-configuration state.
     let fixConfiguration: () -> Void
     let restartTunnels: () -> Void
     let quit: () -> Void
-
-    init(openTunnel: @escaping (String) -> Void,
-         copyTunnel: @escaping (String) -> Void,
-         openSettings: @escaping () -> Void = {},
-         openConfiguration: @escaping () -> Void = {},
-         openLogs: @escaping () -> Void = {},
-         addTunnel: @escaping () -> Void,
-         fixConfiguration: @escaping () -> Void,
-         restartTunnels: @escaping () -> Void,
-         quit: @escaping () -> Void) {
-        self.openTunnel = openTunnel
-        self.copyTunnel = copyTunnel
-        self.openSettings = openSettings
-        self.openConfiguration = openConfiguration
-        self.openLogs = openLogs
-        self.addTunnel = addTunnel
-        self.fixConfiguration = fixConfiguration
-        self.restartTunnels = restartTunnels
-        self.quit = quit
-    }
 }
 
 /// A button that runs a closure, so the panel code has no selector plumbing and
