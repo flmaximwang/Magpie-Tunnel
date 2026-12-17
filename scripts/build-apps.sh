@@ -18,8 +18,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 REPO="$(pwd)"
 
-VERSION="${WEBUI_TUNNEL_VERSION:-1.4.0}"
-BUILD_NUMBER="${WEBUI_TUNNEL_BUILD:-8}"
+VERSION="${WEBUI_TUNNEL_VERSION:-1.5.0}"
+BUILD_NUMBER="${WEBUI_TUNNEL_BUILD:-9}"
 CONFIGURATION="${WEBUI_TUNNEL_CONFIGURATION:-release}"
 # UNIVERSAL=1 builds arm64 + x86_64 so the release artifact runs on Intel Macs
 # too; the default stays native-only, which keeps local iteration fast.
