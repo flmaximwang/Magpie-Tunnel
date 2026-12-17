@@ -376,6 +376,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
                  startWithNewTunnel: Bool = false,
                  logTunnel: String? = nil,
                  preferredScreen: NSScreen? = nil) {
+        AppMainMenu.installIfNeeded(on: NSApp)
         guard let window else { return }
 
         let wasVisible = window.isVisible

@@ -30,9 +30,11 @@ private final class FakeLaunchAtLoginBackend: LaunchAtLoginBackend {
 final class SettingsWindowControllerTests: XCTestCase {
     private var workDir: String!
     private var controllers: [SettingsWindowController] = []
+    private var savedMainMenu: NSMenu?
 
     override func setUpWithError() throws {
         _ = NSApplication.shared
+        savedMainMenu = NSApp.mainMenu
         workDir = NSTemporaryDirectory() + "magpie-settings-window-tests-" + UUID().uuidString
         try FileManager.default.createDirectory(atPath: workDir, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(atPath: workDir + "/logs", withIntermediateDirectories: true)
@@ -45,6 +47,7 @@ final class SettingsWindowControllerTests: XCTestCase {
             controller.window?.close()
         }
         controllers.removeAll()
+        NSApp.mainMenu = savedMainMenu
         try? FileManager.default.removeItem(atPath: workDir)
     }
 
@@ -704,5 +707,170 @@ final class SettingsWindowControllerTests: XCTestCase {
         freshController.present(preferredScreen: screen)
         XCTAssertEqual(freshWindow.frame.origin.x, initialFrame.origin.x, accuracy: 2.0)
         XCTAssertEqual(freshWindow.frame.origin.y, initialFrame.origin.y, accuracy: 2.0)
+    }
+
+    // MARK: - standard main menu & Command+V paste
+
+    private func allMenuItems(in menu: NSMenu) -> [NSMenuItem] {
+        var result: [NSMenuItem] = []
+        for item in menu.items {
+            result.append(item)
+            if let submenu = item.submenu {
+                result.append(contentsOf: allMenuItems(in: submenu))
+            }
+        }
+        return result
+    }
+
+    private func findMenuItem(in menu: NSMenu, action: Selector) -> NSMenuItem? {
+        allMenuItems(in: menu).first { $0.action == action }
+    }
+
+    private func subviews<T: NSView>(of type: T.Type, in view: NSView) -> [T] {
+        var result: [T] = []
+        if let match = view as? T {
+            result.append(match)
+        }
+        for child in view.subviews {
+            result.append(contentsOf: subviews(of: type, in: child))
+        }
+        return result
+    }
+
+    private func withPreservedPasteboard(_ body: () throws -> Void) rethrows {
+        let pasteboard = NSPasteboard.general
+        let snapshot: [[(NSPasteboard.PasteboardType, Data)]] = pasteboard.pasteboardItems?.map { item in
+            item.types.compactMap { type in
+                item.data(forType: type).map { (type, $0) }
+            }
+        } ?? []
+        defer {
+            pasteboard.clearContents()
+            if !snapshot.isEmpty {
+                let restored: [NSPasteboardItem] = snapshot.map { pairs in
+                    let item = NSPasteboardItem()
+                    for (type, data) in pairs {
+                        item.setData(data, forType: type)
+                    }
+                    return item
+                }
+                pasteboard.writeObjects(restored)
+            }
+        }
+        try body()
+    }
+
+    private func triggerCommandV(in window: NSWindow, targetTextField field: NSTextField) throws {
+        field.window?.layoutIfNeeded()
+        XCTAssertTrue(window.makeFirstResponder(field), "无法将输入框设为 firstResponder")
+        let cmdV = try keyEvent("v", modifiers: .command, window: window)
+        XCTAssertFalse(window.performKeyEquivalent(with: cmdV),
+                       "设置窗口自身不应拦截 ⌘V，应交给主菜单编辑项处理")
+        let mainMenu = try XCTUnwrap(NSApp.mainMenu, "设置窗口打开后应安装 mainMenu")
+        if window.isKeyWindow {
+            XCTAssertTrue(mainMenu.performKeyEquivalent(with: cmdV),
+                          "有焦点窗口时 NSApp.mainMenu 应响应 ⌘V")
+            return
+        }
+        let pasteItem = try XCTUnwrap(findMenuItem(in: mainMenu, action: #selector(NSText.paste(_:))))
+        XCTAssertEqual(pasteItem.keyEquivalent, "v")
+        XCTAssertEqual(pasteItem.keyEquivalentModifierMask, .command)
+        let responder = try XCTUnwrap(window.firstResponder)
+        XCTAssertTrue(responder.tryToPerform(pasteItem.action!, with: pasteItem),
+                      "当前 firstResponder (\(type(of: responder))) 应支持 paste:")
+    }
+
+    func testAppMainMenuProvidesStandardEditAndWindowShortcuts() throws {
+        let menu = AppMainMenu.build()
+        let editSubmenu = try XCTUnwrap(menu.items.first { $0.submenu?.title == "编辑" }?.submenu)
+        let windowSubmenu = try XCTUnwrap(menu.items.first { $0.submenu?.title == "窗口" }?.submenu)
+
+        let expectedEdit: [(Selector, String, NSEvent.ModifierFlags)] = [
+            (Selector(("undo:")), "z", [.command]),
+            (Selector(("redo:")), "z", [.command, .shift]),
+            (#selector(NSText.cut(_:)), "x", [.command]),
+            (#selector(NSText.copy(_:)), "c", [.command]),
+            (#selector(NSText.paste(_:)), "v", [.command]),
+            (#selector(NSText.delete(_:)), "", []),
+            (#selector(NSText.selectAll(_:)), "a", [.command]),
+        ]
+        for (selector, key, mask) in expectedEdit {
+            let item = try XCTUnwrap(findMenuItem(in: editSubmenu, action: selector),
+                                     "编辑菜单缺少 \(selector)")
+            XCTAssertEqual(item.keyEquivalent, key)
+            XCTAssertEqual(item.keyEquivalentModifierMask, mask)
+            XCTAssertNil(item.target, "编辑菜单项应走响应链 (target == nil)")
+        }
+
+        let closeItem = try XCTUnwrap(findMenuItem(in: windowSubmenu, action: #selector(NSWindow.performClose(_:))))
+        XCTAssertEqual(closeItem.keyEquivalent, "w")
+        XCTAssertEqual(closeItem.keyEquivalentModifierMask, .command)
+        XCTAssertNil(closeItem.target)
+
+        let miniItem = try XCTUnwrap(findMenuItem(in: windowSubmenu, action: #selector(NSWindow.performMiniaturize(_:))))
+        XCTAssertEqual(miniItem.keyEquivalent, "m")
+        XCTAssertEqual(miniItem.keyEquivalentModifierMask, .command)
+        XCTAssertNil(miniItem.target)
+
+        let quitItem = try XCTUnwrap(findMenuItem(in: menu, action: #selector(NSApplication.terminate(_:))))
+        XCTAssertEqual(quitItem.keyEquivalent, "q")
+        XCTAssertEqual(quitItem.keyEquivalentModifierMask, .command)
+        XCTAssertNil(quitItem.target)
+    }
+
+    func testSettingsContentHostViewPassesStandardEditShortcutsThroughToMainMenu() throws {
+        let controller = makeController()
+        let window = try XCTUnwrap(controller.window)
+        let contentView = try XCTUnwrap(window.contentView)
+
+        for key in ["v", "c", "x", "a", "z"] {
+            XCTAssertFalse(contentView.performKeyEquivalent(with: try keyEvent(key, modifiers: .command, window: window)),
+                           "⌘\(key) 不应被 SettingsContentHostView 拦截")
+        }
+        XCTAssertFalse(contentView.performKeyEquivalent(with: try keyEvent("z", modifiers: [.command, .shift], window: window)),
+                       "⇧⌘Z 不应被 SettingsContentHostView 拦截")
+    }
+
+    func testCommandVPastesIntoTunnelFormFieldsAndLogSearchField() throws {
+        try withPreservedPasteboard {
+            try writeConfig("alpha|3430|user@host|3430|old-key\n")
+            NSApp.mainMenu = nil
+
+            let controller = makeController()
+            let window = try XCTUnwrap(controller.window)
+            controller.present(tab: .tunnels)
+
+            let mainMenu = try XCTUnwrap(NSApp.mainMenu)
+            let pasteItem = try XCTUnwrap(findMenuItem(in: mainMenu, action: #selector(NSText.paste(_:))))
+            XCTAssertEqual(pasteItem.keyEquivalent, "v")
+
+            let tunnelView = controller.tunnelsTab.view
+            let nameField = try XCTUnwrap(subviews(of: NSTextField.self, in: tunnelView).first {
+                $0.isEditable && !($0 is NSSecureTextField) && $0.stringValue == "alpha"
+            })
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            pasteboard.setString("-pasted", forType: .string)
+
+            try triggerCommandV(in: window, targetTextField: nameField)
+            XCTAssertTrue(nameField.stringValue.contains("-pasted"),
+                          "名称输入框粘贴后应包含 -pasted，实际为：\(nameField.stringValue)")
+            XCTAssertTrue(controller.hasUnsavedChanges, "粘贴修改表单后应触发未保存改动状态")
+
+            let keyField = try XCTUnwrap(subviews(of: NSSecureTextField.self, in: tunnelView).first { $0.isEditable })
+            pasteboard.clearContents()
+            pasteboard.setString("new-secret-key", forType: .string)
+            try triggerCommandV(in: window, targetTextField: keyField)
+            XCTAssertTrue(keyField.stringValue.contains("new-secret-key"),
+                          "密钥输入框粘贴后应包含 new-secret-key，实际为：\(keyField.stringValue)")
+
+            controller.selectTab(.logs)
+            let searchField = try XCTUnwrap(subviews(of: NSSearchField.self, in: controller.logsTab.view).first)
+            pasteboard.clearContents()
+            pasteboard.setString("Mihomo", forType: .string)
+            try triggerCommandV(in: window, targetTextField: searchField)
+            XCTAssertTrue(searchField.stringValue.contains("Mihomo"),
+                          "日志搜索框粘贴后应包含 Mihomo，实际为：\(searchField.stringValue)")
+        }
     }
 }

@@ -18,9 +18,11 @@ final class StatusSyncTests: XCTestCase {
     private var workDir: String!
     private var activeWatchers: [StatusDirectoryWatcher] = []
     private var activeDelegates: [AppDelegate] = []
+    private var savedMainMenu: NSMenu?
 
     override func setUpWithError() throws {
         _ = NSApplication.shared
+        savedMainMenu = NSApp.mainMenu
         workDir = NSTemporaryDirectory() + "magpie-status-sync-tests-" + UUID().uuidString
         try FileManager.default.createDirectory(atPath: workDir, withIntermediateDirectories: true)
     }
@@ -38,6 +40,7 @@ final class StatusSyncTests: XCTestCase {
             }
         }
         activeDelegates.removeAll()
+        NSApp.mainMenu = savedMainMenu
 
         try? FileManager.default.removeItem(atPath: workDir)
     }
@@ -305,5 +308,23 @@ final class StatusSyncTests: XCTestCase {
         }
         XCTAssertEqual(delegate.statusItem?.button?.accessibilityLabel(),
                        "WebUI-Tunnel：全部隧道已连接")
+    }
+
+    func testApplicationDidFinishLaunchingInstallsMainMenuWithPasteShortcut() throws {
+        let paths = makePaths()
+        try writeConfig(["magpie|3430|user@host|3430|"])
+        NSApp.mainMenu = nil
+
+        let delegate = makeNoopDelegate(paths: paths, refreshInterval: 60)
+        delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+
+        let mainMenu = try XCTUnwrap(NSApp.mainMenu)
+        let pasteItem = mainMenu.items
+            .compactMap(\.submenu)
+            .flatMap(\.items)
+            .first { $0.action == #selector(NSText.paste(_:)) }
+        XCTAssertNotNil(pasteItem)
+        XCTAssertEqual(pasteItem?.keyEquivalent, "v")
+        XCTAssertEqual(pasteItem?.keyEquivalentModifierMask, .command)
     }
 }
