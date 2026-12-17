@@ -1,14 +1,30 @@
 import AppKit
 import WebUITunnelCore
 
-/// The configuration window: a list of tunnels on the left, a form on the
-/// right, one "保存并应用" button at the bottom.
+extension NSViewController {
+    /// Force the view to load. `loadViewIfNeeded()` is only available on
+    /// macOS 14+ in this SDK, while the package targets macOS 12; touching
+    /// `view` triggers `loadView()` on older systems just the same.
+    func ensureViewLoaded() {
+        if #available(macOS 14.0, *) {
+            loadViewIfNeeded()
+        } else {
+            _ = view
+        }
+    }
+}
+
+/// The configuration tab: a list of tunnels on the left, a form on the right,
+/// one "保存并应用" button at the bottom.
 ///
 /// Every edit stays in the draft until that button is pressed. Saving validates
 /// the whole draft, writes it once, and then asks the daemon to reload — the
 /// two outcomes are reported separately, because a saved file and an applied
 /// configuration are not the same thing.
-final class ConfigWindowController: NSWindowController, NSWindowDelegate {
+///
+/// The controller owns no window: it can be hosted by the configuration window
+/// or placed as a tab inside a larger settings window.
+final class ConfigTabViewController: NSViewController {
     private let model: ConfigEditorModel
     private let daemon: DaemonController
     private let onSaved: () -> Void
@@ -52,110 +68,41 @@ final class ConfigWindowController: NSWindowController, NSWindowDelegate {
     /// after a reopen — the exact leftover this reconciliation clears.
     private var presentationGeneration = 0
 
+    /// Called whenever the draft's unsaved state may have changed, with the
+    /// current value of `hasUnsavedChanges`.
+    var onUnsavedChangesChanged: ((Bool) -> Void)?
+
     init(paths: TunnelPaths, daemon: DaemonController, onSaved: @escaping () -> Void) {
         self.model = ConfigEditorModel(path: paths.configPath)
         self.daemon = daemon
         self.onSaved = onSaved
-
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 480),
-                              styleMask: [.titled, .closable, .miniaturizable, .resizable],
-                              backing: .buffered, defer: false)
-        window.title = "隧道配置 — \(PanelState.appDisplayName)"
-        window.minSize = NSSize(width: 640, height: 420)
-        super.init(window: window)
-        window.delegate = self
-        buildContent()
-        reloadList()
+        super.init(nibName: nil, bundle: nil)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    // MARK: - view
+
+    override func loadView() {
+        let root = NSView()
+        view = root
+        buildContent(in: root)
+        reloadList()
+    }
+
     // MARK: - presentation
 
-    /// What `present()` must do to the window's state, decided before anything
-    /// on screen is touched.
+    /// Reconcile the tab's draft with the file on disk before it is shown again.
     ///
     /// The window outlives its visibility: the controller (and its draft) stays
     /// alive after the red button closes it, while the daemon and any outside
     /// editor keep changing the file. Re-showing the window therefore has to
-    /// reconcile the two, and the three possible outcomes are enumerated here
-    /// so the rule is testable without AppKit.
-    enum PresentationAction: Equatable {
-        /// Unsaved edits, and the file changed underneath them: keep the draft
-        /// and warn, never reload over it.
-        case keepDraftConflict
-        /// Unsaved edits, file unchanged: keep the draft, only drop the status
-        /// line left over from the previous presentation.
-        case keepDraftClean
-        /// Nothing unsaved: adopt the file on disk.
-        case reloadFromDisk
-    }
-
-    static func presentationAction(hasUnsavedChanges: Bool, isSnapshotStale: Bool) -> PresentationAction {
-        guard hasUnsavedChanges else {
-            // With no draft to lose, disk always wins: the window has to show
-            // what the daemon is actually running, including tunnels added
-            // outside while it was closed. There is no conflict to resolve when
-            // the in-memory copy is not something the user typed.
-            return .reloadFromDisk
-        }
-        // A draft is the user's work, so it survives even a changed file. The
-        // conflict is only worth a banner when the file really is different
-        // from the snapshot the draft was built on.
-        return isSnapshotStale ? .keepDraftConflict : .keepDraftClean
-    }
-
-    /// The status line each presentation branch leaves behind.
-    ///
-    /// A pure mapping next to the decision, so the wording is testable without
-    /// a window. What matters is that every branch replaces the line rather
-    /// than keeping it: the label outlives the window, and a "已应用" left from
-    /// an earlier presentation would otherwise describe an outcome that has
-    /// nothing to do with the file as it stands now.
-    static func presentationStatusText(for action: PresentationAction) -> String {
-        switch action {
-        case .keepDraftConflict:
-            return "配置文件已在别处被修改，草稿保留在这里"
-        case .keepDraftClean:
-            return unsavedStatusText
-        case .reloadFromDisk:
-            return ""
-        }
-    }
-
-    /// The one wording for "the draft has edits that are not on disk", shared by
-    /// `updateSaveButton` and the presentation reconciliation so the two cannot
-    /// drift apart.
-    static let unsavedStatusText = "有未保存的改动"
-
-    /// Whether re-presenting has to reconcile at all.
-    ///
-    /// A window that is already on screen is only being brought forward: the
-    /// panel's entry fires again on a repeated click, and the spec asks for
-    /// exactly that. Reconciling there would reload the list under the user and
-    /// rewrite a status line that belongs to this live session (a broken line's
-    /// repair text, for instance, reaches the model only through "应用这一行",
-    /// so a reload would blank it). The reconciliation is for the case it was
-    /// written for: the window was closed — or shrunk to the Dock, which is how
-    /// a user parks it — while the app kept running, and the draft and the file
-    /// may now disagree.
-    static func needsPresentationReconciliation(isVisible: Bool, isMiniaturized: Bool) -> Bool {
-        !isVisible || isMiniaturized
-    }
-
-    func present() {
-        guard let window else { return }
-
-        guard Self.needsPresentationReconciliation(isVisible: window.isVisible,
-                                                   isMiniaturized: window.isMiniaturized) else {
-            // Already on screen: this is a repeated click from the panel, so
-            // only raise it. Reloading here would re-read the file under the
-            // user's hands and could blank the form — a broken line's repair
-            // text reaches the model only through "应用这一行".
-            window.makeKeyAndOrderFront(nil)
-            return
-        }
+    /// reconcile the two, and the three possible outcomes are enumerated on
+    /// `ConfigWindowController.PresentationAction` so the rule is testable
+    /// without AppKit.
+    func reconcileForPresentation() {
+        ensureViewLoaded()
 
         // Any acknowledgement still in flight belongs to the presentation that
         // started it. Bumping the counter makes its completion a no-op, so a
@@ -167,8 +114,10 @@ final class ConfigWindowController: NSWindowController, NSWindowDelegate {
         // write, no modal dialog and no first responder, because presenting a
         // window must never apply a draft or ask the user to resolve something
         // they did not just do.
-        let action = Self.presentationAction(hasUnsavedChanges: model.hasUnsavedChanges(),
-                                             isSnapshotStale: model.snapshot.isStale())
+        let action = ConfigWindowController.presentationAction(
+            hasUnsavedChanges: model.hasUnsavedChanges(),
+            isSnapshotStale: model.snapshot.isStale()
+        )
         switch action {
         case .keepDraftConflict:
             // The draft is kept and the banner explains why saving will not
@@ -189,26 +138,9 @@ final class ConfigWindowController: NSWindowController, NSWindowDelegate {
         // Every branch replaces the line instead of keeping it: the label
         // outlives the window, so a "已应用" left from an earlier presentation
         // would describe an outcome that no longer says anything about the file.
-        statusLabel.stringValue = Self.presentationStatusText(for: action)
+        statusLabel.stringValue = ConfigWindowController.presentationStatusText(for: action)
         statusLabel.textColor = action == .keepDraftConflict ? .systemOrange : .secondaryLabelColor
-
-        showWindow(nil)
-        // Bringing a parked (Dock-minimized) window back is part of presenting
-        // it; `makeKeyAndOrderFront` alone would leave it in the Dock.
-        if window.isMiniaturized { window.deminiaturize(nil) }
-        window.makeKeyAndOrderFront(nil)
-    }
-
-    /// The row to re-select after a reload, matched by tunnel name.
-    ///
-    /// Row ids are not reusable across a reload: `ConfigEditorModel.reload()`
-    /// rebuilds the draft, so every row gets a fresh id. Names are the stable
-    /// identity the user sees, so the tunnel they were editing stays selected
-    /// when it still exists and the list falls back to its usual first row
-    /// otherwise.
-    static func rowID(named name: String?, in rows: [EditorRow]) -> UUID? {
-        guard let name else { return nil }
-        return rows.first { !$0.isBroken && $0.title == name }?.id
+        onUnsavedChangesChanged?(hasUnsavedChanges)
     }
 
     /// Re-read the file for a draft-free window, keeping the selected tunnel
@@ -221,25 +153,21 @@ final class ConfigWindowController: NSWindowController, NSWindowDelegate {
         // Clear before `reloadList` so the table's selection notification cannot
         // write the old form into the freshly loaded draft.
         selectedRowID = nil
-        reloadList(selecting: Self.rowID(named: previousName, in: model.rows))
+        reloadList(selecting: ConfigWindowController.rowID(named: previousName, in: model.rows))
     }
 
     /// Entry from the panel's empty state: select the new row so the user lands
     /// directly in the form.
-    func present(startWithNewTunnel: Bool) {
-        present()
-        if startWithNewTunnel {
-            addTunnel(nil)
-        }
+    func startNewTunnel() {
+        ensureViewLoaded()
+        addTunnel(nil)
     }
 
     var hasUnsavedChanges: Bool { model.hasUnsavedChanges() }
 
     // MARK: - layout
 
-    private func buildContent() {
-        guard let window else { return }
-
+    private func buildContent(in root: NSView) {
         let listColumn = NSStackView()
         listColumn.orientation = .vertical
         listColumn.alignment = .leading
@@ -508,7 +436,6 @@ final class ConfigWindowController: NSWindowController, NSWindowDelegate {
         contentStack.setCustomSpacing(16, after: panes)
         contentStack.translatesAutoresizingMaskIntoConstraints = false
 
-        let root = NSView()
         root.addSubview(contentStack)
         NSLayoutConstraint.activate([
             contentStack.leadingAnchor.constraint(equalTo: root.leadingAnchor),
@@ -519,7 +446,6 @@ final class ConfigWindowController: NSWindowController, NSWindowDelegate {
             footer.widthAnchor.constraint(equalTo: contentStack.widthAnchor, constant: -32),
             scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 260),
         ])
-        window.contentView = root
 
         for field in [nameField, localPortField, sshTargetField, remotePortField,
                       webKeyField, urlTemplateField] {
@@ -669,22 +595,30 @@ final class ConfigWindowController: NSWindowController, NSWindowDelegate {
         updateSaveButton()
     }
 
+    /// Write any pending form edits into the draft without saving to disk.
+    func commitPendingEdits() {
+        ensureViewLoaded()
+        commitFormToDraft()
+    }
+
     func currentForm() -> TunnelForm {
-        TunnelForm(name: nameField.stringValue,
-                   localPort: localPortField.stringValue,
-                   sshTarget: sshTargetField.stringValue,
-                   remotePort: remotePortField.stringValue,
-                   webKey: keyIsVisible ? keyVisibleField.stringValue : webKeyField.stringValue,
-                   urlTemplate: urlTemplateField.stringValue,
-                   type: selectedType())
+        ensureViewLoaded()
+        return TunnelForm(name: nameField.stringValue,
+                          localPort: localPortField.stringValue,
+                          sshTarget: sshTargetField.stringValue,
+                          remotePort: remotePortField.stringValue,
+                          webKey: keyIsVisible ? keyVisibleField.stringValue : webKeyField.stringValue,
+                          urlTemplate: urlTemplateField.stringValue,
+                          type: selectedType())
     }
 
     private func updateSaveButton() {
         saveButton.isEnabled = !model.rows.isEmpty || model.hasUnsavedChanges()
         if model.hasUnsavedChanges() {
-            statusLabel.stringValue = Self.unsavedStatusText
+            statusLabel.stringValue = ConfigWindowController.unsavedStatusText
             statusLabel.textColor = .secondaryLabelColor
         }
+        onUnsavedChangesChanged?(model.hasUnsavedChanges())
     }
 
     // MARK: - actions
@@ -694,7 +628,7 @@ final class ConfigWindowController: NSWindowController, NSWindowDelegate {
         let id = model.addTunnel()
         pendingNewRowID = id
         reloadList(selecting: id)
-        window?.makeFirstResponder(nameField)
+        view.window?.makeFirstResponder(nameField)
         updateSaveButton()
     }
 
@@ -850,66 +784,40 @@ final class ConfigWindowController: NSWindowController, NSWindowDelegate {
         alert.runModal()
     }
 
-    // MARK: - live validation
-
-    enum EditedField: Equatable {
-        case name
-        case localPort
-        case sshTarget
-        case remotePort
-        case urlTemplate
-    }
-
-    /// Update the visible field-problem set while typing.
-    ///
-    /// `localPort` problems (including browser-blocked ports like 2049 and
-    /// duplicate ports) appear immediately as the user types; other fields
-    /// refresh only when they were already displaying an error so a new tunnel
-    /// does not flash errors on fields the user has not reached yet.
-    static func liveProblems(afterEditing field: EditedField,
-                             currentDisplayed: ConfigDraft.FieldProblems,
-                             evaluated: ConfigDraft.FieldProblems) -> ConfigDraft.FieldProblems {
-        var next = currentDisplayed
-        switch field {
-        case .localPort:
-            next.localPort = evaluated.localPort
-        case .name:
-            if next.name != nil { next.name = evaluated.name }
-        case .sshTarget:
-            if next.sshTarget != nil { next.sshTarget = evaluated.sshTarget }
-        case .remotePort:
-            if next.remotePort != nil { next.remotePort = evaluated.remotePort }
-        case .urlTemplate:
-            if next.urlTemplate != nil { next.urlTemplate = evaluated.urlTemplate }
-        }
-        return next
-    }
-
     // MARK: - quit support
 
     func saveForQuit() -> String? {
+        ensureViewLoaded()
         commitFormToDraft()
+        let failure: String?
         switch model.save() {
         case .written(let text):
             let digest = ConfigDigest.digest(text)
             _ = daemon.applyConfiguration(digest: digest, timeout: 5)
-            return nil
+            failure = nil
         case .blocked(let problems):
-            return problems.map { "第 \($0.line) 行：\($0.message)" }.joined(separator: "\n")
+            failure = problems.map { "第 \($0.line) 行：\($0.message)" }.joined(separator: "\n")
         case .conflict:
-            return "配置文件已在别处被修改。保存前请先在配置窗口重新载入。"
+            failure = "配置文件已在别处被修改。保存前请先在配置窗口重新载入。"
         case .failed(let message):
-            return message
+            failure = message
         }
+        onUnsavedChangesChanged?(hasUnsavedChanges)
+        return failure
     }
 
     func discardDraftForQuit() {
+        ensureViewLoaded()
         model.reload()
+        selectedRowID = nil
+        reloadList()
+        onUnsavedChangesChanged?(false)
     }
 
-    // MARK: - window delegate
+    // MARK: - window close
 
-    func windowShouldClose(_ sender: NSWindow) -> Bool {
+    func confirmCloseIfNeeded() -> Bool {
+        ensureViewLoaded()
         guard model.hasUnsavedChanges() else {
             // Nothing to lose: let AppKit close it. (Calling performClose from
             // here would re-enter this delegate and loop.)
@@ -928,6 +836,7 @@ final class ConfigWindowController: NSWindowController, NSWindowDelegate {
             switch model.save() {
             case .written:
                 performApplyAndForget()
+                onUnsavedChangesChanged?(hasUnsavedChanges)
                 return true
             case .blocked(let problems):
                 statusLabel.stringValue = "配置未通过校验，窗口没有关闭"
@@ -947,16 +856,13 @@ final class ConfigWindowController: NSWindowController, NSWindowDelegate {
             }
         case .alertSecondButtonReturn:
             model.reload()
+            selectedRowID = nil
+            reloadList()
+            onUnsavedChangesChanged?(hasUnsavedChanges)
             return true
         default:
             return false
         }
-    }
-
-    func windowWillClose(_ notification: Notification) {
-        // Closing the window must never lose the draft silently: the model is
-        // owned by the controller and the window is re-presented with it.
-        NotificationCenter.default.post(name: .configWindowClosed, object: self)
     }
 
     private func performApplyAndForget() {
@@ -972,7 +878,166 @@ final class ConfigWindowController: NSWindowController, NSWindowDelegate {
             self.statusLabel.textColor = outcome.isApplied ? .secondaryLabelColor : .systemOrange
         }
     }
+}
 
+/// The configuration window: a thin wrapper around `ConfigTabViewController`
+/// that owns the `NSWindow` and preserves the window-controller API.
+final class ConfigWindowController: NSWindowController, NSWindowDelegate {
+    let tabController: ConfigTabViewController
+
+    init(paths: TunnelPaths, daemon: DaemonController, onSaved: @escaping () -> Void) {
+        let tabController = ConfigTabViewController(paths: paths, daemon: daemon, onSaved: onSaved)
+        self.tabController = tabController
+
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 480),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                              backing: .buffered, defer: false)
+        window.title = "隧道配置 — \(PanelState.appDisplayName)"
+        window.minSize = NSSize(width: 640, height: 420)
+        super.init(window: window)
+        window.delegate = self
+        tabController.ensureViewLoaded()
+        window.contentView = tabController.view
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    // MARK: - presentation rules
+
+    /// What `present()` must do to the window's state, decided before anything
+    /// on screen is touched.
+    enum PresentationAction: Equatable {
+        /// Unsaved edits, and the file changed underneath them: keep the draft
+        /// and warn, never reload over it.
+        case keepDraftConflict
+        /// Unsaved edits, file unchanged: keep the draft, only drop the status
+        /// line left over from the previous presentation.
+        case keepDraftClean
+        /// Nothing unsaved: adopt the file on disk.
+        case reloadFromDisk
+    }
+
+    static func presentationAction(hasUnsavedChanges: Bool, isSnapshotStale: Bool) -> PresentationAction {
+        guard hasUnsavedChanges else {
+            // With no draft to lose, disk always wins: the window has to show
+            // what the daemon is actually running, including tunnels added
+            // outside while it was closed. There is no conflict to resolve when
+            // the in-memory copy is not something the user typed.
+            return .reloadFromDisk
+        }
+        // A draft is the user's work, so it survives even a changed file. The
+        // conflict is only worth a banner when the file really is different
+        // from the snapshot the draft was built on.
+        return isSnapshotStale ? .keepDraftConflict : .keepDraftClean
+    }
+
+    /// The status line each presentation branch leaves behind.
+    static func presentationStatusText(for action: PresentationAction) -> String {
+        switch action {
+        case .keepDraftConflict:
+            return "配置文件已在别处被修改，草稿保留在这里"
+        case .keepDraftClean:
+            return unsavedStatusText
+        case .reloadFromDisk:
+            return ""
+        }
+    }
+
+    /// The one wording for "the draft has edits that are not on disk", shared by
+    /// `updateSaveButton` and the presentation reconciliation so the two cannot
+    /// drift apart.
+    static let unsavedStatusText = "有未保存的改动"
+
+    /// Whether re-presenting has to reconcile at all.
+    static func needsPresentationReconciliation(isVisible: Bool, isMiniaturized: Bool) -> Bool {
+        !isVisible || isMiniaturized
+    }
+
+    /// The row to re-select after a reload, matched by tunnel name.
+    static func rowID(named name: String?, in rows: [EditorRow]) -> UUID? {
+        guard let name else { return nil }
+        return rows.first { !$0.isBroken && $0.title == name }?.id
+    }
+
+    enum EditedField: Equatable {
+        case name
+        case localPort
+        case sshTarget
+        case remotePort
+        case urlTemplate
+    }
+
+    /// Update the visible field-problem set while typing.
+    static func liveProblems(afterEditing field: EditedField,
+                             currentDisplayed: ConfigDraft.FieldProblems,
+                             evaluated: ConfigDraft.FieldProblems) -> ConfigDraft.FieldProblems {
+        var next = currentDisplayed
+        switch field {
+        case .localPort:
+            next.localPort = evaluated.localPort
+        case .name:
+            if next.name != nil { next.name = evaluated.name }
+        case .sshTarget:
+            if next.sshTarget != nil { next.sshTarget = evaluated.sshTarget }
+        case .remotePort:
+            if next.remotePort != nil { next.remotePort = evaluated.remotePort }
+        case .urlTemplate:
+            if next.urlTemplate != nil { next.urlTemplate = evaluated.urlTemplate }
+        }
+        return next
+    }
+
+    // MARK: - presentation
+
+    func present() {
+        guard let window else { return }
+
+        guard Self.needsPresentationReconciliation(isVisible: window.isVisible,
+                                                   isMiniaturized: window.isMiniaturized) else {
+            // Already on screen: this is a repeated click from the panel, so
+            // only raise it. Reloading here would re-read the file under the
+            // user's hands and could blank the form — a broken line's repair
+            // text reaches the model only through "应用这一行".
+            window.makeKeyAndOrderFront(nil)
+            return
+        }
+
+        tabController.reconcileForPresentation()
+
+        showWindow(nil)
+        // Bringing a parked (Dock-minimized) window back is part of presenting
+        // it; `makeKeyAndOrderFront` alone would leave it in the Dock.
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    func present(startWithNewTunnel: Bool) {
+        present()
+        if startWithNewTunnel {
+            tabController.startNewTunnel()
+        }
+    }
+
+    var hasUnsavedChanges: Bool { tabController.hasUnsavedChanges }
+
+    func currentForm() -> TunnelForm { tabController.currentForm() }
+
+    func saveForQuit() -> String? { tabController.saveForQuit() }
+
+    func discardDraftForQuit() { tabController.discardDraftForQuit() }
+
+    // MARK: - window delegate
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        tabController.confirmCloseIfNeeded()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        // Closing the window must never lose the draft silently: the model is
+        // owned by the controller and the window is re-presented with it.
+        NotificationCenter.default.post(name: .configWindowClosed, object: self)
+    }
 }
 
 // MARK: - table
@@ -1023,7 +1088,7 @@ final class TunnelCellView: NSTableCellView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 }
 
-extension ConfigWindowController: NSTableViewDataSource, NSTableViewDelegate {
+extension ConfigTabViewController: NSTableViewDataSource, NSTableViewDelegate {
     func numberOfRows(in tableView: NSTableView) -> Int { model.rows.count }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
@@ -1050,7 +1115,7 @@ extension ConfigWindowController: NSTableViewDataSource, NSTableViewDelegate {
     }
 }
 
-extension ConfigWindowController: NSTextFieldDelegate {
+extension ConfigTabViewController: NSTextFieldDelegate {
     func controlTextDidChange(_ obj: Notification) {
         commitFormToDraft()
         guard let id = selectedRowID,
@@ -1058,13 +1123,13 @@ extension ConfigWindowController: NSTextFieldDelegate {
               let field = obj.object as? NSTextField,
               let edited = editedField(for: field) else { return }
         let evaluated = model.problems(for: id, form: currentForm())
-        let next = Self.liveProblems(afterEditing: edited,
-                                     currentDisplayed: displayedProblems,
-                                     evaluated: evaluated)
+        let next = ConfigWindowController.liveProblems(afterEditing: edited,
+                                                       currentDisplayed: displayedProblems,
+                                                       evaluated: evaluated)
         showProblems(next)
     }
 
-    private func editedField(for control: NSTextField) -> EditedField? {
+    private func editedField(for control: NSTextField) -> ConfigWindowController.EditedField? {
         if control === localPortField { return .localPort }
         if control === nameField { return .name }
         if control === sshTargetField { return .sshTarget }

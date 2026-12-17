@@ -1,14 +1,17 @@
 import AppKit
 import WebUITunnelCore
 
-/// The log window: one text view fed by an incremental file reader, a source
+/// The log tab: one text view fed by an incremental file reader, a source
 /// picker for the application log or a single tunnel's log, and follow / pause /
 /// search / copy controls.
 ///
-/// Reading is incremental (`LogTailReader`), so the window keeps up with a log
+/// Reading is incremental (`LogTailReader`), so the tab keeps up with a log
 /// that grows quickly, and it survives rotation: when the file is replaced the
 /// reader starts over and the view is reset rather than showing the old mirror.
-final class LogWindowController: NSWindowController, NSWindowDelegate {
+///
+/// The controller owns no window: it can be hosted by the log window or placed
+/// as a tab inside a larger settings window.
+final class LogTabViewController: NSViewController {
     private let paths: TunnelPaths
 
     private let textView = NSTextView()
@@ -18,12 +21,15 @@ final class LogWindowController: NSWindowController, NSWindowDelegate {
     private let searchField = NSSearchField()
     private let statusLabel = NSTextField(labelWithString: "")
     private var scrollObserver: NSObjectProtocol?
+    /// The clip view whose bounds changes mean the user scrolled. Kept so the
+    /// observer can be reinstalled by `activate` after a close removed it.
+    private var scrollContentView: NSClipView?
 
     /// Tunnel names currently offered in the source picker, in the order the
     /// popup lists them (index 0 is the application log).
     private var sources: [String?] = [nil]
     /// The reader for the source on screen, plus the "must the display be
-    /// cleared?" decision. Keeping the reader across `present` calls is what
+    /// cleared?" decision. Keeping the reader across `activate` calls is what
     /// stops a reopened window from replaying the whole file (see
     /// `LogSourceFeed`).
     private var feed = LogSourceFeed()
@@ -55,45 +61,52 @@ final class LogWindowController: NSWindowController, NSWindowDelegate {
 
     init(paths: TunnelPaths) {
         self.paths = paths
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 520),
-                              styleMask: [.titled, .closable, .miniaturizable, .resizable],
-                              backing: .buffered, defer: false)
-        window.title = "隧道日志 — \(PanelState.appDisplayName)"
-        window.minSize = NSSize(width: 560, height: 360)
-        super.init(window: window)
-        window.delegate = self
-        buildContent()
-        reloadSources()
+        super.init(nibName: nil, bundle: nil)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    // MARK: - presentation
+    deinit {
+        timer?.invalidate()
+        if let observer = scrollObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
 
-    /// Show the window. `tunnel` selects that tunnel's log when a tunnel with
-    /// that name exists; nil means the application log.
-    ///
-    /// Behaviour this must keep (regression guard for the doubled-text bug):
-    /// - presenting the same source twice appends only what arrived in between,
-    ///   it never replays the whole file (the reader is kept, not rebuilt);
-    /// - switching sources clears the view first, so only the new source shows;
-    /// - an unchanged path whose file was rotated/truncated still clears, via
-    ///   the `didReset` chunk from `tick()`.
-    func present(tunnel: String?) {
-        showWindow(nil)
-        window?.makeKeyAndOrderFront(nil)
+    // MARK: - lifecycle
+
+    /// True while the polling timer is installed.
+    var isTicking: Bool { timer != nil }
+
+    /// Start reading the selected source and polling it. Re-activating the same
+    /// source appends only what arrived in between: the feed and text view are
+    /// kept, so the whole file is never replayed.
+    func activate(selecting tunnel: String? = nil) {
+        ensureViewLoaded()
+        installScrollObserverIfNeeded()
         reloadSources(selecting: tunnel)
         startTicking()
         // `reloadSources` → `switchSource` already read this source up to its
         // end; a second `tick()` here would only read an empty increment.
     }
 
-    // MARK: - layout
+    /// Stop polling but keep the feed and displayed text intact, so switching
+    /// back to the Logs tab appends incrementally.
+    func deactivate() {
+        stopTicking()
+        removeScrollObserver()
+    }
 
-    private func buildContent() {
-        guard let window else { return }
+    // MARK: - view
 
+    override func loadView() {
+        let root = NSView()
+        view = root
+        buildContent(in: root)
+    }
+
+    private func buildContent(in root: NSView) {
         sourcePopUp.target = self
         sourcePopUp.action = #selector(sourceChanged(_:))
         sourcePopUp.translatesAutoresizingMaskIntoConstraints = false
@@ -153,13 +166,8 @@ final class LogWindowController: NSWindowController, NSWindowDelegate {
         scroll.documentView = textView
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.contentView.postsBoundsChangedNotifications = true
-        scrollObserver = NotificationCenter.default.addObserver(
-            forName: NSView.boundsDidChangeNotification,
-            object: scroll.contentView,
-            queue: .main
-        ) { [weak self] _ in
-            self?.visibleAreaMoved()
-        }
+        scrollContentView = scroll.contentView
+        installScrollObserverIfNeeded()
 
         let contentStack = NSStackView()
         contentStack.orientation = .vertical
@@ -172,7 +180,6 @@ final class LogWindowController: NSWindowController, NSWindowDelegate {
         topBar.translatesAutoresizingMaskIntoConstraints = false
         topBar.widthAnchor.constraint(equalTo: contentStack.widthAnchor, constant: -24).isActive = true
 
-        let root = NSView()
         root.addSubview(contentStack)
         NSLayoutConstraint.activate([
             contentStack.leadingAnchor.constraint(equalTo: root.leadingAnchor),
@@ -182,7 +189,24 @@ final class LogWindowController: NSWindowController, NSWindowDelegate {
             scroll.widthAnchor.constraint(equalTo: contentStack.widthAnchor, constant: -24),
             scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 240),
         ])
-        window.contentView = root
+    }
+
+    private func installScrollObserverIfNeeded() {
+        guard scrollObserver == nil, let scrollContentView else { return }
+        scrollObserver = NotificationCenter.default.addObserver(
+            forName: NSView.boundsDidChangeNotification,
+            object: scrollContentView,
+            queue: .main
+        ) { [weak self] _ in
+            self?.visibleAreaMoved()
+        }
+    }
+
+    private func removeScrollObserver() {
+        if let observer = scrollObserver {
+            NotificationCenter.default.removeObserver(observer)
+            scrollObserver = nil
+        }
     }
 
     // MARK: - sources
@@ -328,25 +352,6 @@ final class LogWindowController: NSWindowController, NSWindowDelegate {
 
     // MARK: - status line
 
-    /// Join a one-off confirmation and the standing statistics into the single
-    /// label text.
-    ///
-    /// They have to coexist: the confirmation must sit in front so it is read
-    /// first, and the statistics must stay behind it, because the ticker
-    /// rewrites this line every half second and either piece of information
-    /// would otherwise erase the other. Kept static and pure so the ordering
-    /// rules can be tested without opening a window.
-    static func statusText(statistics: [String], transient: String?, isTransientValid: Bool) -> String {
-        var parts: [String] = []
-        if isTransientValid,
-           let transient,
-           !transient.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            parts.append(transient)
-        }
-        parts.append(contentsOf: statistics)
-        return parts.joined(separator: " · ")
-    }
-
     /// True while the current confirmation has not reached its deadline.
     private func isTransientVisible(at date: Date) -> Bool {
         guard transientStatus != nil, let transientDeadline else { return false }
@@ -392,9 +397,9 @@ final class LogWindowController: NSWindowController, NSWindowDelegate {
             let matches = LogSearch.ranges(of: searchQuery, in: textView.string, limit: 500).count
             statistics.append(matches == 0 ? "没有匹配" : "\(matches) 处匹配")
         }
-        statusLabel.stringValue = Self.statusText(statistics: statistics,
-                                                  transient: transientStatus,
-                                                  isTransientValid: showsTransient)
+        statusLabel.stringValue = LogWindowController.statusText(statistics: statistics,
+                                                                 transient: transientStatus,
+                                                                 isTransientValid: showsTransient)
         // One colour for both kinds of text: the line must not repaint in a
         // different style when the confirmation expires.
         statusLabel.textColor = .secondaryLabelColor
@@ -465,15 +470,72 @@ final class LogWindowController: NSWindowController, NSWindowDelegate {
             textView.setSelectedRange(selection)
         }
     }
+}
+
+/// The log window: a thin wrapper around `LogTabViewController` that owns the
+/// `NSWindow` and preserves the window-controller API.
+final class LogWindowController: NSWindowController, NSWindowDelegate {
+    let tabController: LogTabViewController
+
+    init(paths: TunnelPaths) {
+        let tabController = LogTabViewController(paths: paths)
+        self.tabController = tabController
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 520),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                              backing: .buffered, defer: false)
+        window.title = "隧道日志 — \(PanelState.appDisplayName)"
+        window.minSize = NSSize(width: 560, height: 360)
+        super.init(window: window)
+        window.delegate = self
+        tabController.ensureViewLoaded()
+        window.contentView = tabController.view
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    // MARK: - presentation
+
+    /// Show the window. `tunnel` selects that tunnel's log when a tunnel with
+    /// that name exists; nil means the application log.
+    ///
+    /// Behaviour this must keep (regression guard for the doubled-text bug):
+    /// - presenting the same source twice appends only what arrived in between,
+    ///   it never replays the whole file (the reader is kept, not rebuilt);
+    /// - switching sources clears the view first, so only the new source shows;
+    /// - an unchanged path whose file was rotated/truncated still clears, via
+    ///   the `didReset` chunk from `tick()`.
+    func present(tunnel: String?) {
+        showWindow(nil)
+        window?.makeKeyAndOrderFront(nil)
+        tabController.activate(selecting: tunnel)
+    }
+
+    // MARK: - status line
+
+    /// Join a one-off confirmation and the standing statistics into the single
+    /// label text.
+    ///
+    /// They have to coexist: the confirmation must sit in front so it is read
+    /// first, and the statistics must stay behind it, because the ticker
+    /// rewrites this line every half second and either piece of information
+    /// would otherwise erase the other. Kept static and pure so the ordering
+    /// rules can be tested without opening a window.
+    static func statusText(statistics: [String], transient: String?, isTransientValid: Bool) -> String {
+        var parts: [String] = []
+        if isTransientValid,
+           let transient,
+           !transient.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            parts.append(transient)
+        }
+        parts.append(contentsOf: statistics)
+        return parts.joined(separator: " · ")
+    }
 
     // MARK: - window delegate
 
     func windowWillClose(_ notification: Notification) {
         // Closing the log window must not keep a polling timer alive.
-        stopTicking()
-        if let observer = scrollObserver {
-            NotificationCenter.default.removeObserver(observer)
-            scrollObserver = nil
-        }
+        tabController.deactivate()
     }
 }
