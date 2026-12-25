@@ -20,6 +20,7 @@ final class TargetSupervisor {
     private let pollInterval: TimeInterval
     private let healthCheckInterval: TimeInterval
     private let probeSettleTimeout: TimeInterval
+    private let httpProbeTimeout: TimeInterval
 
     private let stateLock = NSLock()
     private var stoppedFlag = false
@@ -31,6 +32,8 @@ final class TargetSupervisor {
     static let reconnectBackoffMax: TimeInterval = 60
     static let uptimeResetsBackoff: TimeInterval = 60
     static let targetDownRetryInterval: TimeInterval = 5.0
+    static let stallRetryInterval: TimeInterval = 1.5
+    static let stallFailureThreshold: Int = 3
 
     var isStopped: Bool {
         stateLock.lock()
@@ -45,7 +48,8 @@ final class TargetSupervisor {
          mainLog: RotatingFileLogger,
          pollInterval: TimeInterval,
          healthCheckInterval: TimeInterval = 10,
-         probeSettleTimeout: TimeInterval = 0.8) {
+         probeSettleTimeout: TimeInterval = 0.8,
+         httpProbeTimeout: TimeInterval = 3.0) {
         self.target = target
         self.sshBinary = sshBinary
         self.paths = paths
@@ -54,6 +58,7 @@ final class TargetSupervisor {
         self.pollInterval = pollInterval
         self.healthCheckInterval = healthCheckInterval
         self.probeSettleTimeout = probeSettleTimeout
+        self.httpProbeTimeout = httpProbeTimeout
     }
 
     func start() {
@@ -97,8 +102,15 @@ final class TargetSupervisor {
     // MARK: - loop
 
     private func runLoop() {
+        enum TargetProtocol {
+            case unknown
+            case http
+            case nonHTTP
+        }
+
         var backoff = TargetSupervisor.reconnectBackoffBase
         var lastUpAt: Date?
+        var detectedProtocol: TargetProtocol = .unknown
 
         while !isStopped {
             // Rotate the per-target log if it grew past the legacy threshold.
@@ -171,6 +183,7 @@ final class TargetSupervisor {
             }
 
             let rc: Int32
+            var restartedForStall = false
             if var currentState = establishedState {
                 lastUpAt = Date()
                 backoff = TargetSupervisor.reconnectBackoffBase
@@ -184,23 +197,68 @@ final class TargetSupervisor {
                     mainLog.log("[\(target.name)] 隧道已建立，远端目标 127.0.0.1:\(target.remotePort) 未监听")
                 }
 
-                // Periodically check whether the remote target service is listening while
-                // keeping the SSH tunnel open for automatic recovery.
+                // Periodically verify end-to-end tunnel health while keeping ssh open
+                // for target-down recovery, and restart ssh if a proven HTTP forward stalls.
                 var exitCode: Int32?
+                var consecutiveTimeouts = 0
                 while !isStopped {
-                    let interval = (currentState == .targetDown)
-                        ? min(healthCheckInterval, TargetSupervisor.targetDownRetryInterval)
-                        : healthCheckInterval
+                    let interval: TimeInterval
+                    if currentState == .targetDown {
+                        interval = min(healthCheckInterval, TargetSupervisor.targetDownRetryInterval)
+                    } else if consecutiveTimeouts > 0 {
+                        interval = min(healthCheckInterval, TargetSupervisor.stallRetryInterval)
+                    } else {
+                        interval = healthCheckInterval
+                    }
                     if let code = sleepUntilStoppedOrChildExits(interval, child: child) {
                         exitCode = code
                         break
                     }
                     if isStopped { break }
 
-                    let probe = TCPProbe.probeTunnel(port: target.localPort,
-                                                     connectTimeout: 1.0,
-                                                     settleTimeout: probeSettleTimeout,
-                                                     shouldCancel: { [weak self] in self?.isStopped ?? true })
+                    enum HealthOutcome {
+                        case reachable
+                        case remoteUnreachable
+                        case localClosed
+                        case stalled
+                    }
+
+                    func runHealthProbe() -> HealthOutcome {
+                        if detectedProtocol == .nonHTTP {
+                            switch TCPProbe.probeTunnel(port: target.localPort,
+                                                        connectTimeout: 1.0,
+                                                        settleTimeout: probeSettleTimeout,
+                                                        shouldCancel: { [weak self] in self?.isStopped ?? true }) {
+                            case .reachable: return .reachable
+                            case .remoteUnreachable: return .remoteUnreachable
+                            case .localClosed: return .localClosed
+                            }
+                        }
+                        switch TCPProbe.probeHTTP(port: target.localPort,
+                                                  connectTimeout: 1.0,
+                                                  responseTimeout: httpProbeTimeout,
+                                                  shouldCancel: { [weak self] in self?.isStopped ?? true }) {
+                        case .httpResponsive:
+                            detectedProtocol = .http
+                            return .reachable
+                        case .nonHTTPResponsive:
+                            detectedProtocol = .nonHTTP
+                            return .reachable
+                        case .remoteUnreachable:
+                            return .remoteUnreachable
+                        case .localClosed:
+                            return .localClosed
+                        case .timedOut:
+                            // Only treat timeouts as a hung tunnel once the target has proven
+                            // it speaks HTTP; silent raw TCP targets and mock listeners stay up.
+                            if detectedProtocol == .http {
+                                return .stalled
+                            }
+                            return .reachable
+                        }
+                    }
+
+                    let probe = runHealthProbe()
                     if isStopped { break }
                     if let code = child.tryWait() {
                         exitCode = code
@@ -209,22 +267,32 @@ final class TargetSupervisor {
 
                     switch probe {
                     case .reachable:
+                        consecutiveTimeouts = 0
                         if currentState != .up {
                             currentState = .up
                             statusStore.write(name: target.name, record: .up(port: target.localPort))
                             mainLog.log("[\(target.name)] 远端目标已恢复监听 127.0.0.1:\(target.remotePort)")
                         }
+                    case .stalled:
+                        consecutiveTimeouts += 1
+                        if consecutiveTimeouts >= TargetSupervisor.stallFailureThreshold {
+                            restartedForStall = true
+                            statusStore.write(name: target.name, record: .down(reason: "转发通道无响应"))
+                            mainLog.log("[\(target.name)] 转发通道连续 \(consecutiveTimeouts) 次无响应，重启 ssh")
+                            child.terminate(grace: 1.0)
+                            exitCode = child.wait()
+                            break
+                        }
+                        mainLog.log("[\(target.name)] 转发通道探测超时 (\(consecutiveTimeouts)/\(TargetSupervisor.stallFailureThreshold))")
                     case .remoteUnreachable:
+                        consecutiveTimeouts = 0
                         if currentState != .targetDown {
                             if let code = sleepUntilStoppedOrChildExits(0.3, child: child) {
                                 exitCode = code
                                 break
                             }
                             if isStopped { break }
-                            let confirm = TCPProbe.probeTunnel(port: target.localPort,
-                                                               connectTimeout: 1.0,
-                                                               settleTimeout: probeSettleTimeout,
-                                                               shouldCancel: { [weak self] in self?.isStopped ?? true })
+                            let confirm = runHealthProbe()
                             if isStopped { break }
                             if let code = child.tryWait() {
                                 exitCode = code
@@ -261,8 +329,13 @@ final class TargetSupervisor {
 
             if isStopped { break }
 
-            statusStore.write(name: target.name, record: .down(reason: "ssh 断开 rc=\(rc)"))
-            mainLog.log("[\(target.name)] ssh 断开 (rc=\(rc))，\(Int(backoff)) 秒后重连")
+            if restartedForStall {
+                statusStore.write(name: target.name, record: .down(reason: "转发通道无响应"))
+                mainLog.log("[\(target.name)] 转发通道卡死已终止旧 ssh (rc=\(rc))，\(Int(backoff)) 秒后重连")
+            } else {
+                statusStore.write(name: target.name, record: .down(reason: "ssh 断开 rc=\(rc)"))
+                mainLog.log("[\(target.name)] ssh 断开 (rc=\(rc))，\(Int(backoff)) 秒后重连")
+            }
 
             // Stayed up long enough → reset the backoff ladder, else grow it.
             let uptime = lastUpAt.map { Date().timeIntervalSince($0) } ?? 0

@@ -128,6 +128,15 @@ final class WebUITunnelDaemonIntegrationTests: XCTestCase {
         finally:
             try: conn.close()
             except Exception: pass
+    def reply_http(conn):
+        try:
+            conn.recv(1024)
+            conn.sendall(b"HTTP/1.1 404 Not Found\\r\\nConnection: close\\r\\n\\r\\n")
+        except Exception:
+            pass
+        finally:
+            try: conn.close()
+            except Exception: pass
     while True:
         conn, _ = srv.accept()
         try:
@@ -136,6 +145,9 @@ final class WebUITunnelDaemonIntegrationTests: XCTestCase {
             state = "up"
         if state == "remote_down":
             conn.close()
+        elif state == "http_up":
+            t = threading.Thread(target=reply_http, args=(conn,), daemon=True)
+            t.start()
         else:
             t = threading.Thread(target=hold, args=(conn,), daemon=True)
             t.start()
@@ -198,6 +210,7 @@ final class WebUITunnelDaemonIntegrationTests: XCTestCase {
                               reloadInterval: TimeInterval = 1,
                               healthInterval: TimeInterval? = nil,
                               probeSettle: TimeInterval = 0.25,
+                              httpProbeTimeout: TimeInterval = 0.4,
                               ownerPID: Int32? = nil) throws -> DaemonHandle {
         let mockBin = try writeMockSSH()
         let stderrPath = workDir + "/daemon.err"
@@ -214,6 +227,7 @@ final class WebUITunnelDaemonIntegrationTests: XCTestCase {
             "--poll-interval", String(pollInterval),
             "--reload-interval", String(reloadInterval),
             "--probe-settle", String(probeSettle),
+            "--http-probe-timeout", String(httpProbeTimeout),
             "--no-default-targets",
         ]
         if let healthInterval {
@@ -297,7 +311,7 @@ final class WebUITunnelDaemonIntegrationTests: XCTestCase {
         let args = lastArgsLine()
         XCTAssertTrue(args.contains("-N"), "缺少 -N: \(args)")
         for flag in ["ExitOnForwardFailure=yes", "BatchMode=yes", "ConnectTimeout=15",
-                     "ServerAliveInterval=30", "ServerAliveCountMax=3", "TCPKeepAlive=yes",
+                     "ServerAliveInterval=10", "ServerAliveCountMax=3", "TCPKeepAlive=yes",
                      "PasswordAuthentication=no", "KbdInteractiveAuthentication=no",
                      "NumberOfPasswordPrompts=0"] {
             XCTAssertTrue(args.contains("-o \(flag)"), "缺少 -o \(flag): \(args)")
@@ -668,6 +682,49 @@ final class WebUITunnelDaemonIntegrationTests: XCTestCase {
         let down = status("t1")
         XCTAssertEqual(down?.state, "down")
         XCTAssertEqual(down?.detail, "守护退出")
+    }
+
+    func testStalledHTTPForwardIsDetectedStatusUpdatedAndSSHRestarted() throws {
+        try "dynamic".write(toFile: workDir + "/mock/mode", atomically: true, encoding: .utf8)
+        try "http_up".write(toFile: workDir + "/mock/target_state", atomically: true, encoding: .utf8)
+        let port = try Self.freePort()
+        let configPath = try writeConfig(["t1|\(port)|mock@example.com|6800|||background"])
+
+        let handle = try launchDaemon(configPath: configPath,
+                                      pollInterval: 0.2,
+                                      healthInterval: 0.3,
+                                      probeSettle: 0.2,
+                                      httpProbeTimeout: 0.3)
+
+        let up = waitUntil(timeout: 20, "t1 就绪") {
+            self.status("t1")?.isUp == true && self.status("t1")?.port == port
+        }
+        XCTAssertTrue(up, "日志: \(daemonLog())")
+        XCTAssertEqual(spawnCount(port: port), 1)
+
+        // Wait long enough for at least one HTTP health probe to latch protocol = .http.
+        Thread.sleep(forTimeInterval: 0.8)
+
+        // Simulate a hung ssh forward channel: TCP stays accepted, zero bytes sent back.
+        try "hang".write(toFile: workDir + "/mock/target_state", atomically: true, encoding: .utf8)
+
+        let restarted = waitUntil(timeout: 20, "卡死后终止旧 ssh 并重连") {
+            self.spawnCount(port: port) >= 2
+        }
+        XCTAssertTrue(restarted, "状态: \(String(describing: status("t1"))) 日志: \(daemonLog())")
+
+        let log = daemonLog()
+        XCTAssertTrue(log.contains("转发通道连续"), "日志应记录卡死判定: \(log)")
+        XCTAssertTrue(log.contains("转发通道卡死已终止旧 ssh"), "日志应记录重启原因: \(log)")
+
+        // Restore HTTP responses and verify recovery.
+        try "http_up".write(toFile: workDir + "/mock/target_state", atomically: true, encoding: .utf8)
+        let recovered = waitUntil(timeout: 15, "恢复响应后重新变为 up") {
+            self.status("t1")?.isUp == true && self.status("t1")?.port == port
+        }
+        XCTAssertTrue(recovered, "状态: \(String(describing: status("t1"))) 日志: \(daemonLog())")
+
+        terminateDaemon(handle)
     }
 
     // MARK: - misc

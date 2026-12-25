@@ -80,6 +80,8 @@ final class TCPProbeTests: XCTestCase {
             case holdOpen
             case sendBanner(Data)
             case closeImmediately
+            case replyHTTP(String)
+            case readThenClose
         }
 
         let port: Int
@@ -171,6 +173,19 @@ final class TCPProbeTests: XCTestCase {
                     lock.lock()
                     acceptedFDs.append(client)
                     lock.unlock()
+                case .replyHTTP(let statusLine):
+                    var buf = [UInt8](repeating: 0, count: 512)
+                    _ = recv(client, &buf, buf.count, 0)
+                    let payload = Data("\(statusLine)\r\nConnection: close\r\n\r\n".utf8)
+                    _ = payload.withUnsafeBytes { raw in
+                        guard let base = raw.baseAddress else { return 0 }
+                        return send(client, base, payload.count, 0)
+                    }
+                    close(client)
+                case .readThenClose:
+                    var buf = [UInt8](repeating: 0, count: 512)
+                    _ = recv(client, &buf, buf.count, 0)
+                    close(client)
                 }
             }
         }
@@ -256,5 +271,85 @@ final class TCPProbeTests: XCTestCase {
 
         XCTAssertEqual(result, .localClosed)
         XCTAssertLessThan(elapsed, 0.5, "取消标志触发后应提前中断观察窗口")
+    }
+
+    // MARK: - probeHTTP
+
+    func testProbeHTTPReturnsLocalClosedWhenPortNotListening() {
+        let port = freePort()
+        XCTAssertEqual(TCPProbe.probeHTTP(port: port, connectTimeout: 0.3, responseTimeout: 0.3), .localClosed)
+    }
+
+    func testProbeHTTPReturnsHTTPResponsiveForHTTPStatusLine() throws {
+        let server = try MockTCPServer(mode: .replyHTTP("HTTP/1.1 404 Not Found"))
+        defer { server.stop() }
+
+        let start = Date()
+        let result = TCPProbe.probeHTTP(port: server.port, connectTimeout: 1.0, responseTimeout: 2.0)
+        let elapsed = Date().timeIntervalSince(start)
+
+        XCTAssertEqual(result, .httpResponsive)
+        XCTAssertLessThan(elapsed, 0.5, "HTTP 响应应立即判定可达")
+    }
+
+    func testProbeHTTPReturnsNonHTTPResponsiveForBanner() throws {
+        let server = try MockTCPServer(mode: .sendBanner(Data("SSH-2.0-Mock\r\n".utf8)))
+        defer { server.stop() }
+
+        let result = TCPProbe.probeHTTP(port: server.port, connectTimeout: 1.0, responseTimeout: 1.0)
+        XCTAssertEqual(result, .nonHTTPResponsive)
+    }
+
+    func testProbeHTTPReturnsRemoteUnreachableOnImmediateClose() throws {
+        let server = try MockTCPServer(mode: .closeImmediately)
+        defer { server.stop() }
+
+        let result = TCPProbe.probeHTTP(port: server.port, connectTimeout: 1.0, responseTimeout: 1.0)
+        XCTAssertEqual(result, .remoteUnreachable)
+    }
+
+    func testProbeHTTPReturnsRemoteUnreachableOnCloseAfterRequest() throws {
+        let server = try MockTCPServer(mode: .readThenClose)
+        defer { server.stop() }
+
+        let result = TCPProbe.probeHTTP(port: server.port, connectTimeout: 1.0, responseTimeout: 1.0)
+        XCTAssertEqual(result, .remoteUnreachable)
+    }
+
+    func testProbeHTTPReturnsTimedOutWhenConnectionHangsSilently() throws {
+        let server = try MockTCPServer(mode: .holdOpen)
+        defer { server.stop() }
+
+        let start = Date()
+        let result = TCPProbe.probeHTTP(port: server.port, connectTimeout: 1.0, responseTimeout: 0.25)
+        let elapsed = Date().timeIntervalSince(start)
+
+        XCTAssertEqual(result, .timedOut)
+        XCTAssertGreaterThanOrEqual(elapsed, 0.2)
+        XCTAssertLessThan(elapsed, 0.8)
+    }
+
+    func testProbeHTTPStopsEarlyWhenCancelled() throws {
+        let server = try MockTCPServer(mode: .holdOpen)
+        defer { server.stop() }
+
+        let flagLock = NSLock()
+        var cancelled = false
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.08) {
+            flagLock.lock()
+            cancelled = true
+            flagLock.unlock()
+        }
+
+        let start = Date()
+        let result = TCPProbe.probeHTTP(port: server.port, connectTimeout: 1.0, responseTimeout: 2.0) {
+            flagLock.lock()
+            defer { flagLock.unlock() }
+            return cancelled
+        }
+        let elapsed = Date().timeIntervalSince(start)
+
+        XCTAssertEqual(result, .localClosed)
+        XCTAssertLessThan(elapsed, 0.5)
     }
 }

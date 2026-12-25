@@ -304,7 +304,8 @@ final class Daemon {
                                          mainLog: logger,
                                          pollInterval: options.pollInterval,
                                          healthCheckInterval: options.healthCheckInterval,
-                                         probeSettleTimeout: options.probeSettleTimeout)
+                                         probeSettleTimeout: options.probeSettleTimeout,
+                                         httpProbeTimeout: options.httpProbeTimeout)
         supervisors[target.name] = supervisor
         supervisor.start()
     }

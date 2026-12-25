@@ -13,6 +13,7 @@ struct DaemonOptions {
     var reloadInterval: TimeInterval = 20
     var healthCheckInterval: TimeInterval = 10
     var probeSettleTimeout: TimeInterval = 0.8
+    var httpProbeTimeout: TimeInterval = 3.0
     var useDefaultTargetsWhenMissing = true
     /// PID of the menu-bar app that owns this daemon. When set, the daemon
     /// records the binding and exits as soon as the app goes away.
@@ -34,6 +35,7 @@ struct DaemonOptions {
       --reload-interval <sec> 配置热重载间隔 (默认 20)
       --health-interval <sec> 远端目标监听复查间隔 (默认 10)
       --probe-settle <sec>    远端目标探测观察窗口 (默认 0.8)
+      --http-probe-timeout <sec> 端到端 HTTP 存活探测超时 (默认 3.0)
       --owner-pid <pid>       绑定到该菜单栏 App；App 消失后守护自动退出
       --no-default-targets    配置文件缺失时不回退到内置默认目标
       -h, --help              显示本帮助
@@ -86,6 +88,12 @@ struct DaemonOptions {
                     exit(64)
                 }
                 options.probeSettleTimeout = v
+            case "--http-probe-timeout":
+                guard let v = Double(nextValue(arg)), v >= 0.1, v <= 30 else {
+                    FileHandle.standardError.write("webui-tunneld: --http-probe-timeout 需要一个 0.1...30 的秒数\n".data(using: .utf8)!)
+                    exit(64)
+                }
+                options.httpProbeTimeout = v
             case "--owner-pid":
                 guard let v = Int32(nextValue(arg)), v > 0 else {
                     FileHandle.standardError.write("webui-tunneld: --owner-pid 需要一个正整数\n".data(using: .utf8)!)

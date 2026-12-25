@@ -24,7 +24,7 @@ final class SSHProcess {
             "-o", "ExitOnForwardFailure=yes",
             "-o", "BatchMode=yes",
             "-o", "ConnectTimeout=15",
-            "-o", "ServerAliveInterval=30",
+            "-o", "ServerAliveInterval=10",
             "-o", "ServerAliveCountMax=3",
             "-o", "TCPKeepAlive=yes",
             "-o", "PasswordAuthentication=no",
