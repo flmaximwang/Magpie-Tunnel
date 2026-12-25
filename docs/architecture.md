@@ -32,15 +32,15 @@ Sources/WebUITunnelCore/        # 核心库（全部纯逻辑，可测）
 ├── StatusStore.swift            #   status/<名字> 原子写（tmp+rename(2)）、容错读
 ├── RotatingFileLogger.swift     #   "[YYYY-MM-DD HH:MM:SS] msg"，>2MB → .1（覆盖旧 .1）
 ├── SingleInstanceLock.swift     #   flock 锁 + 识别旧版 tunnel.lock 目录锁 + isAlive(pid)
-├── TCPProbe.swift               #   非阻塞 connect + poll 探测，含远端目标就绪观察
+├── TCPProbe.swift               #   非阻塞 connect + poll 探测，含远端目标就绪观察与端到端 HTTP 存活探测
 └── TunnelPaths.swift            #   全部路径常量 + MAGPIE_TUNNEL_* 环境变量覆盖
 
 Sources/webui-tunneld/          # 隧道守护进程（打包成 WebUI-Tunnel.app）
 ├── DaemonOptions.swift          #   CLI 解析（--config 等，错误 exit 64）
 ├── SSHProcess.swift             #   posix_spawnp + 独立进程组 + dup2 到隧道日志；
-│                                #   ssh 参数与旧 bash 版逐字节一致（BatchMode 等硬化项）
+│                                #   非交互硬化 ssh 参数（BatchMode 等，ServerAliveInterval=10）
 ├── TargetSupervisor.swift       #   每目标一个线程：spawn → 写 connecting → 端到端探测（up / target_down）
-│                                #   → 定期复查远端监听与自动恢复 → down "ssh 断开 rc=<n>" → 指数退避重连
+│                                #   → 定期复查远端监听与 HTTP 卡死检测（连续超时重启 ssh）→ 指数退避重连
 ├── Daemon.swift                 #   单实例锁、SIGTERM/SIGINT 优雅退出（杀整个子进程组）、
 │                                #   20s 差量 reload + 0.25s 即时重读请求、App 归属看门狗
 └── main.swift                   #   入口
@@ -87,6 +87,9 @@ scripts/build-icon.sh            # SVG → resources/AppIcon.icns + MenuIcon PNG
 **子进程为什么用 `posix_spawnp` + `POSIX_SPAWN_SETPGROUP`？**
 ssh 的 stdout/stderr 直接 `dup2` 到该隧道的日志文件（与旧版 `>> log 2>&1` 等价）；独立进程组保证 `kill(-pid)` 能杀干净整棵子树，SIGTERM 优雅退出不留下 PPID=1 的孤儿（集成测试用 pgrep 断言过）。
 
+**为什么巡检不能只靠本地 TCP connect 探测？**
+`ssh -L` 的本地监听端口在 macOS 内核层会立即完成三次握手，即便 SSH 传输已黑洞或远端转发卡死（例如经过 TUN 代理时 `TCPKeepAlive` 只探到本机 `utun`），被动 `connect` + 短等待 EOF 仍会误报 `.reachable`。因此 `TargetSupervisor` 在稳态巡检中使用 `TCPProbe.probeHTTP`（发 `HEAD / HTTP/1.0` + `Connection: close`，设 `SO_NOSIGPIPE`）并按目标自动识别协议：收到一次 `HTTP/` 即锁定为 HTTP 目标，此后连续 3 次超时（间隔缩短为 `1.5s`，单次默认 `3.0s`）即写入 `down|...|转发通道无响应` 并终止旧 `ssh` 进程组重连；收到非 HTTP 数据则退回被动 TCP 探测，避免打扰非 HTTP 服务；静默未识别目标不触发重启。同时 `SSHProcess` 将 `ServerAliveInterval` 收紧为 `10`（`ServerAliveCountMax=3`），为非 HTTP 与完全断链提供约 30s 的兜底检测。
+
 **差量 reload 怎么做到「健康隧道不断」？**
 以 `name` 为主键 diff 新旧配置：`TargetConfig` 相等的条目完全不碰（不 spawn、不写状态）；变化的 stop→start；消失的 stop 并写 `down|…|配置移除`。集成测试用 spawn 计数断言未变目标恰好 spawn 1 次。
 
@@ -132,8 +135,8 @@ ssh 的 stdout/stderr 直接 `dup2` 到该隧道的日志文件（与旧版 `>> 
 
 ## 测试策略
 
-- **WebUITunnelCoreTests（78 个）**：解析/序列化字节级往返、配置草稿（保留注释、增删改撤销、字段校验、快照冲突）、重读会合（摘要/请求/ack 往返、归属记录）、日志增量读取（轮转/截断/大文件尾部/搜索）、URL 不变量、状态原子写、日志轮转、锁竞争、TCP 探测（真实 `/usr/bin/nc -l` 监听）、路径布局与环境变量
-- **WebUITunnelDaemonTests（12 个）**：黑盒拉起真实构建的二进制 + mock ssh 脚本 + 随机空闲端口；覆盖就绪/SIGTERM 无孤儿/断线重连/差量 reload/换配置重启/双实例拒绝/失败退避，以及**即时重读（不依赖轮询周期、缺失配置停全部、摘要不符时 ack 带说明）**与**归属看门狗（App 被杀 → 守护退出、无 `--owner-pid` 时不自退）**
-- **WebUITunnelStatusTests（52 个）**：面板模型全状态矩阵（含空态三态、副标题、图标可访问性）、ViewModel 文件驱动刷新（缺失配置不回退默认值）、`DaemonController` 起停与归属判断/重读确认（假 `DaemonSystem`，不 spawn 不 kill）、图标资源（18 pt 模板图 + 1x/@2x 双表征 + 纯黑 alpha + 缓存复用）、二进制 `--smoke-test` 端到端输出
+- **WebUITunnelCoreTests（127 个）**：解析/序列化字节级往返、配置草稿（保留注释、增删改撤销、字段校验、快照冲突）、重读会合（摘要/请求/ack 往返、归属记录）、日志增量读取（轮转/截断/大文件尾部/搜索）、URL 不变量、状态原子写、日志轮转、锁竞争、TCP 与 HTTP 端到端探测、路径布局与环境变量
+- **WebUITunnelDaemonTests（15 个）**：黑盒拉起真实构建的二进制 + mock ssh 脚本 + 随机空闲端口；覆盖就绪/SIGTERM 无孤儿/断线重连/差量 reload/换配置重启/双实例拒绝/失败退避、**HTTP 转发卡死检测与自动重启 ssh**、以及**即时重读（不依赖轮询周期、缺失配置停全部、摘要不符时 ack 带说明）**与**归属看门狗（App 被杀 → 守护退出、无 `--owner-pid` 时不自退）**
+- **WebUITunnelStatusTests（187 个）**：面板模型全状态矩阵（含空态三态、副标题、图标可访问性）、ViewModel 文件驱动刷新（缺失配置不回退默认值）、`DaemonController` 起停与归属判断/重读确认（假 `DaemonSystem`，不 spawn 不 kill）、图标资源（18 pt 模板图 + 1x/@2x 双表征 + 纯黑 alpha + 缓存复用）、二进制 `--smoke-test` 端到端输出
 
 所有集成测试只用临时目录、mock ssh、随机端口，绝不触碰真实的 `~/Library/Application Support/MagpieWebTunnel`、`~/Applications` 或生产隧道。

@@ -71,6 +71,8 @@ WebUI-Tunnel 每 `--refresh-interval`（默认 10s）重读状态目录；面板
 webui-tunneld [--config <path>] [--status-dir <path>] [--log-dir <path>]
                [--lock-dir <path>] [--ssh-bin <path>]
                [--poll-interval <sec>] [--reload-interval <sec>]
+               [--health-interval <sec>] [--probe-settle <sec>]
+               [--http-probe-timeout <sec>]
                [--owner-pid <pid>] [--no-default-targets] [-h]
 ```
 
@@ -78,6 +80,9 @@ webui-tunneld [--config <path>] [--status-dir <path>] [--log-dir <path>]
 | --- | --- | --- |
 | `--poll-interval` | 0.5 | 隧道启动后 TCP 探测就绪的步长（60 步 = 30s 上限） |
 | `--reload-interval` | 20 | 配置差量重载周期（旧版同值） |
+| `--health-interval` | 10 | 隧道建立后的端到端健康复查间隔 |
+| `--probe-settle` | 0.8 | 被动 TCP 探测观察窗口（识别远端未监听的立即 EOF） |
+| `--http-probe-timeout` | 3.0 | 端到端 HTTP `HEAD /` 存活探测超时（连续 3 次超时判定转发卡死并重启 `ssh`） |
 | `--owner-pid` | 无 | 绑定到这个菜单栏 App；App 消失（含崩溃、被强退）后守护 2s 内自行退出并杀掉全部 ssh。App 启动时会自己带上这个参数 |
 | `--no-default-targets` | 关 | 配置文件缺失时不要回退到内置默认目标（跑 0 条） |
 
@@ -102,10 +107,33 @@ WebUITunnelStatus [--config <path>] [--status-dir <path>] [--log-dir <path>]
 ```
 ssh -N \
   -o ExitOnForwardFailure=yes -o BatchMode=yes -o ConnectTimeout=15 \
-  -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -o TCPKeepAlive=yes \
+  -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -o TCPKeepAlive=yes \
   -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no \
   -o NumberOfPasswordPrompts=0 \
   -L 127.0.0.1:<本地端口>:127.0.0.1:<远端端口> <SSH目标>
 ```
 
-全部非交互硬化项与旧 bash 版逐字节一致；只支持公钥认证 —— 私钥请先配好 `ssh-agent` / `~/.ssh/config`。
+全部非交互硬化项与旧 bash 版一致（`ServerAliveInterval` 从 `30` 收紧至 `10`，使断链/黑洞场景的兜底检测从 90–120s 缩短至约 30s）；只支持公钥认证 —— 私钥请先配好 `ssh-agent` / `~/.ssh/config`。
+
+## 排查网络代理 / TUN 干扰（如 Stash）
+
+本机开启 Stash / Clash TUN（Enhanced Mode）时，**分流规则写 `DIRECT` 只会绕过代理节点，不会绕过 `utun` 虚拟网卡**。此时 `ssh` 仍连向 fake-IP（如 `198.18.0.1`），由代理进程代为建连，`TCPKeepAlive=yes` 只能探测到本机 TUN，链路抖动时更容易出现 `keepalive_timeout` 与转发通道卡死。
+
+验证 SSH 主机是否真正绕过 TUN：
+
+```bash
+route -n get <服务器IP>
+netstat -anv -p tcp | grep "<服务器IP>.22"
+```
+
+- **尚未绕过 TUN**：`route -n get` 的 `interface` 为 `utun*`，`netstat` 中可见 `ssh` 连向 `198.18.0.1`、再由 `Stash`/`mihomo` 转发出去。
+- **真正直连**：`route -n get` 的 `interface` 为物理网卡（如 `en0` / `en11`），`netstat` 中仅 `ssh` 直接连向服务器 `:22`。
+
+如需真正绕过 TUN，需在代理的 **TUN 排除路由**（如 Stash UI「跳过路由」/ 配置项 `tun.route-exclude-address`）中加入 `<服务器IP>/32`（**必须是 IP/CIDR 网段，不能带 `:22` 端口**），并**关开一次增强模式 / TUN** 让系统扩展重建路由表，然后重连隧道。
+
+此外，远端 Linux 主机的 `sshd` 若保持默认 `ClientAliveInterval 0`，客户端异常断开后旧会话会长时间残留；建议在远端 `/etc/ssh/sshd_config` 配置：
+
+```text
+ClientAliveInterval 30
+ClientAliveCountMax 3
+```
